@@ -1,0 +1,155 @@
+{
+  "Configs": {
+    "AutoChestConfig": {
+      "DisplayName": "Organizador Automático de Baús",
+      "Headers": {
+        "Automation": "Automação",
+        "AutoNaming": "Nomeação Automática",
+        "Sorting": "Ordenação",
+        "SmartDeposit": "Depósito Inteligente",
+        "Interface": "Interface"
+      },
+      "AutoSortOnOpen": {
+        "Label": "Ordenar ao abrir baú",
+        "Tooltip": "Organiza automaticamente baús e bancos pessoais assim que você os abre."
+      },
+      "AutoSortOnClose": {
+        "Label": "Ordenar ao fechar baú",
+        "Tooltip": "Organiza automaticamente o baú ou banco que você acabou de fechar."
+      },
+      "AutoSortInventoryOnPickup": {
+        "Label": "Ordenar mochila ao pegar itens",
+        "Tooltip": "Reorganiza os slots 10–49 da mochila automaticamente logo após coletar itens (com o inventário fechado)."
+      },
+      "AutoDepositNearby": {
+        "Label": "Depósito automático próximo",
+        "Tooltip": "Periodicamente envia itens soltos da mochila para baús próximos enquanto você estiver na base."
+      },
+      "AutoDepositIntervalSeconds": {
+        "Label": "Intervalo do depósito automático (s)",
+        "Tooltip": "Tempo em segundos entre cada tentativa de depósito automático próximo."
+      },
+      "AutoNameChests": {
+        "Label": "Nomear baús automaticamente",
+        "Tooltip": "Dá nomes automáticos aos baús sem nome conforme o conteúdo (ex.: Minérios, Poções, Blocos)."
+      },
+      "UpdateAutoNamedChests": {
+        "Label": "Atualizar nomes automáticos",
+        "Tooltip": "Permite renomear automaticamente baús cujo nome foi gerado pelo mod quando o conteúdo muda. Nomes manuais nunca são alterados."
+      },
+      "SortMode": {
+        "Label": "Modo de ordenação",
+        "Tooltip": "Critério principal: Category, Rarity, Value, Name ou ItemID."
+      },
+      "SortDescending": {
+        "Label": "Ordem decrescente",
+        "Tooltip": "Inverte a ordem principal dentro da ordenação escolhida."
+      },
+      "MergeStacks": {
+        "Label": "Mesclar pilhas",
+        "Tooltip": "Junta pilhas parciais do mesmo item (respeitando prefixo e limite máximo)."
+      },
+      "RespectFavorites": {
+        "Label": "Respeitar favoritos",
+        "Tooltip": "Mantém itens favoritados exatamente nos mesmos slots."
+      },
+      "ConsolidateAcrossChests": {
+        "Label": "Consolidar entre baús",
+        "Tooltip": "Ao organizar a sala, junta pilhas espalhadas do mesmo item entre os baús próximos."
+      },
+      "SmartDepositByChestName": {
+        "Label": "Depositar por nome do baú",
+        "Tooltip": "Usa tags no nome do baú (ex.: Minérios, Poções, Blocos, Armas, Ores)."
+      },
+      "SmartDepositByMatchingItem": {
+        "Label": "Depositar por item existente",
+        "Tooltip": "Envia itens para baús próximos que já tenham esse mesmo item."
+      },
+      "SmartDepositByDominantCategory": {
+        "Label": "Depositar por categoria dominante",
+        "Tooltip": "Envia itens para baús onde a maioria dos itens já é da mesma categoria."
+      },
+      "NearbyChestRadius": {
+        "Label": "Raio de baús próximos (blocos)",
+        "Tooltip": "Distância máxima em blocos para buscar baús na sala."
+      },
+      "ShowFloatingBar": {
+        "Label": "Mostrar barra flutuante",
+        "Tooltip": "Exibe a barra compacta arrastável quando o inventário estiver aberto."
+      },
+      "FloatingBarPosition": {
+        "Label": "Posição da barra flutuante",
+        "Tooltip": "Posição inicial da barra flutuante na tela (arraste para mover livremente)."
+      },
+      "PlaySounds": {
+        "Label": "Efeitos sonoros",
+        "Tooltip": "Toca sons sutis ao organizar ou depositar itens."
+      },
+      "ShowChatFeedback": {
+        "Label": "Avisos no chat",
+        "Tooltip": "Mostra resumos das ações de organização e depósito no chat."
+      }
+    }
+  },
+  "TouchButtons": {
+    "OrganizeNearby": {
+      "DisplayName": "Organizar Baús"
+    },
+    "SmartDeposit": {
+      "DisplayName": "Depósito Inteligente"
+    },
+    "SortInventory": {
+      "DisplayName": "Ordenar Mochila"
+    }
+  },
+  "Keybinds": {
+    "OrganizeNearby": {
+      "DisplayName": "Organizar Baús"
+    },
+    "SmartDeposit": {
+      "DisplayName": "Depósito Inteligente"
+    },
+    "SortInventory": {
+      "DisplayName": "Ordenar Mochila"
+    }
+  },
+  "UI": {
+    "BtnOrganize": "Organizar",
+    "BtnDeposit": "Depositar",
+    "BtnRoom": "Sala"
+  },
+  "Commands": {
+    "OrganizeCommand": {
+      "Usage": "/org [sala|bau|mochila|depositar|consolidar|nomear|tags|ajuda]",
+      "Description": "Organiza/nomeia baús, bancos e mochila ou faz depósito inteligente."
+    }
+  },
+  "Messages": {
+    "Loaded": "[AutoChestOrganizer] Mod carregado! Use /org ajuda ou abra o inventário.",
+    "ContainerSorted": "[Org] Recipiente organizado.",
+    "ContainerSortedNamed": "[Org] Recipiente organizado e nomeado como \"{0}\".",
+    "ContainerNamed": "[Org] Baú nomeado como \"{0}\".",
+    "InventorySorted": "[Org] Mochila organizada (slots 10–49).",
+    "NothingToChange": "[Org] Já está tudo organizado!",
+    "NoOpenContainer": "[Org] Nenhum baú ou banco aberto no momento.",
+    "MouseBusy": "[Org] Solte o item que está no cursor antes de organizar.",
+    "DepositDone": "[Org] Depósito inteligente: {0} item(ns) enviado(s) para {1} baú(s).",
+    "DepositNone": "[Org] Nenhum item da mochila encontrou baú compatível próximo.",
+    "RoomSorted": "[Org] Sala organizada: {0} baú(s) ordenado(s).",
+    "RoomSortedNamed": "[Org] Sala organizada: {0} baú(s) ordenado(s) e {1} nomeado(s).",
+    "RoomSortedConsolidated": "[Org] Sala organizada: {0} baú(s) ordenado(s) e {1} pilha(s) consolidada(s).",
+    "RoomSortedConsolidatedNamed": "[Org] Sala organizada: {0} baú(s) ordenado(s), {1} pilha(s) consolidada(s) e {2} nomeado(s).",
+    "ChestsNamed": "[Org] {0} baú(s) nomeado(s) automaticamente.",
+    "ChestsNamedNone": "[Org] Nenhum baú próximo precisou ser renomeado.",
+    "RoomNone": "[Org] Nenhum baú próximo precisou de mudanças.",
+    "NoNearbyChests": "[Org] Nenhum baú desbloqueado encontrado no raio de {0} blocos.",
+    "MultiplayerClientNotice": "[Org] No multiplayer como cliente, apenas o baú aberto, bancos e mochila podem ser organizados (o servidor guarda os baús fechados).",
+    "MultiplayerDepositNotice": "[Org] No multiplayer como cliente, abra um baú para depositar nele (baús fechados ficam no servidor).",
+    "MultiplayerRenameNotice": "[Org] No multiplayer como cliente, abra um baú para nomeá-lo (baús fechados ficam no servidor).",
+    "TagsHeader": "[Org] Tags aceitas no nome do baú (com ou sem acento):",
+    "TagsIgnore": "[Org] Proteção: adicione #ignore, !ignore, #lock, !trancar ou #fixo para ignorar o baú.",
+    "HelpHeader": "[Org] Comandos disponíveis:",
+    "HelpLines": " /org ou /org sala — organiza e nomeia todos os baús próximos\n /org bau — organiza o baú ou banco aberto\n /org mochila — organiza a mochila (slots 10–49)\n /org depositar — depósito inteligente da mochila para baús\n /org consolidar — consolida pilhas entre baús e ordena tudo\n /org nomear [forcar] — nomeia baús próximos pelo conteúdo\n /org tags — mostra as tags de categoria para nomes de baú",
+    "ActionError": "[Org] Erro ao organizar: {0}"
+  }
+}

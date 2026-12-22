@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.1.0 — 2026-12-22
+
+- **Nomeação automática de baús:** nomeia baús sem nome conforme o conteúdo (ex.: `Minérios`, `Poções`, `Minérios e Blocos`, `Misto`), no idioma do jogo (PT-BR ou EN), respeitando o limite de 29 caracteres.
+- Atualiza automaticamente apenas nomes gerados pelo próprio mod (configurável em `UpdateAutoNamedChests`); nomes personalizados do jogador ficam protegidos, e baús com `#ignore` / `!trancar` nunca são renomeados.
+- Novo comando `/org nomear` (e `/org nomear forcar` para renomear também baús com nome manual).
+- Sincronização de nomes em multiplayer usando `MessageID.ChestName` (host/servidor) e `MessageID.SyncPlayerChest` (cliente no baú aberto).
+
+## 1.0.0 — 2026-12-22
+
+- Lançamento inicial para **Bunny Loader (formato 3 / C# .NET 10)**.
+- Auto-ordenação ao abrir e/ou fechar baús, cofrinho, cofre, forja do defensor e cofre do vazio.
+- Depósito inteligente da mochila (slots 10–49) para baús próximos por **nome do baú** (PT-BR e EN), **item correspondente** ou **categoria dominante**.
+- Organização da sala inteira de baús com consolidação opcional de pilhas parciais.
+- Respeito a itens favoritados, barra rápida (hotbar), moedas e munição.
+- Suporte à tag `#ignore` / `!trancar` no nome do baú para protegê-lo da organização e do depósito.
+- Barra flutuante arrastável para mobile, 3 botões nativos nos Controles Touch, configurações via `ModConfig` e comandos `/org`.
+- Compatível com singleplayer e seguro em multiplayer (clientes ordenam o baú aberto, bancos e mochila sem tocar baús fechados do servidor).

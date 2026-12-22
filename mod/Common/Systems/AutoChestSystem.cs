@@ -1,0 +1,497 @@
+using System;
+using System.Collections.Generic;
+using AutoChestOrganizerMod.Common.Configs;
+using AutoChestOrganizerMod.Common.Core;
+using AutoChestOrganizerMod.Common.UI;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Terraria;
+using Terraria.Audio;
+using Terraria.ID;
+using Terraria.Localization;
+using Terraria.ModLoader;
+using Terraria.UI;
+
+namespace AutoChestOrganizerMod.Common.Systems;
+
+public class AutoChestSystem : ModSystem
+{
+    public static AutoChestSystem Instance = null!;
+
+    public static ModTouchButton OrganizeButton = null!;
+    public static ModTouchButton DepositButton = null!;
+    public static ModTouchButton SortInventoryButton = null!;
+
+    UserInterface? barUI;
+    OrganizerBarState? barState;
+    GameInterfaceLayer? barLayer;
+    uint lastActionTick;
+
+    static AutoChestConfig Config => AutoChestConfig.Instance ?? new AutoChestConfig();
+
+    public override void Load()
+    {
+        Instance = this;
+
+        OrganizeButton = TouchButtonLoader.RegisterButton(Mod, "OrganizeNearby");
+        OrganizeButton.OnPress = player => RunOrganizeOrRoomAction(player);
+
+        DepositButton = TouchButtonLoader.RegisterButton(Mod, "SmartDeposit");
+        DepositButton.OnPress = player => RunDepositAction(player, silent: false);
+
+        SortInventoryButton = TouchButtonLoader.RegisterButton(Mod, "SortInventory");
+        SortInventoryButton.OnPress = player => RunInventoryAction(player);
+    }
+
+    public override void PostSetupContent()
+    {
+        barUI = new UserInterface();
+        barState = new OrganizerBarState();
+        barState.Activate();
+        barUI.SetState(barState);
+    }
+
+    public override void Unload()
+    {
+        barUI?.SetState(null);
+        barUI = null;
+        barState = null;
+        barLayer = null;
+        Instance = null!;
+    }
+
+    public override void UpdateUI(GameTime gameTime)
+    {
+        if (barUI == null || barState == null)
+            return;
+
+        if (Main.gameMenu || !Main.playerInventory || !Config.ShowFloatingBar)
+            return;
+
+        if (barUI.CurrentState == null)
+            barUI.SetState(barState);
+
+        barUI.Update(gameTime);
+    }
+
+    public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
+    {
+        if (barUI == null || Main.gameMenu || !Main.playerInventory || !Config.ShowFloatingBar)
+            return;
+
+        barLayer ??= new LegacyGameInterfaceLayer(
+            "AutoChestOrganizer: Bar",
+            delegate
+            {
+                if (barUI?.CurrentState != null && !Main.gameMenu && Main.playerInventory && Config.ShowFloatingBar)
+                    barUI.Draw(Main.spriteBatch, default);
+                return true;
+            },
+            InterfaceScaleType.UI);
+
+        int index = layers.FindIndex(layer => layer.Name.Equals("Vanilla: Mouse Text", StringComparison.Ordinal));
+        if (index != -1)
+            layers.Insert(index, barLayer);
+        else
+            layers.Add(barLayer);
+    }
+
+    bool CheckCooldown()
+    {
+        uint now = Main.GameUpdateCount;
+        if (now - lastActionTick < 10)
+            return false;
+        lastActionTick = now;
+        return true;
+    }
+
+    public void RunOrganizeOrRoomAction(Player player)
+    {
+        if (player.chest != -1)
+            RunOpenContainerAction(player);
+        else
+            RunRoomAction(player, forceConsolidate: false);
+    }
+
+    public void RunOpenContainerAction(Player player)
+    {
+        if (!CheckCooldown()) return;
+        AutoChestConfig cfg = Config;
+        try
+        {
+            if (player.chest == -1)
+            {
+                Notify(cfg, Text("NoOpenContainer"), new Color(255, 210, 120));
+                return;
+            }
+
+            bool sorted = ChestOrganizerService.SortOpenContainer(player, cfg);
+            bool named = player.chest >= 0 && cfg.AutoNameChests &&
+                         ChestOrganizerService.TryAutoNameWorldChest(player.chest, player, cfg, force: false);
+
+            if (sorted || named)
+            {
+                PlayCue(cfg, SoundID.Grab);
+                if (sorted && named)
+                    Notify(cfg, Text("ContainerSortedNamed", Main.chest[player.chest].name ?? ""), new Color(130, 240, 170));
+                else if (named)
+                    Notify(cfg, Text("ContainerNamed", Main.chest[player.chest].name ?? ""), new Color(130, 240, 170));
+                else
+                    Notify(cfg, Text("ContainerSorted"), new Color(130, 240, 170));
+            }
+            else
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("NothingToChange"), new Color(200, 220, 255));
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"SortOpenContainer failed: {ex}");
+            Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+        }
+    }
+
+    public void RunInventoryAction(Player player)
+    {
+        if (!CheckCooldown()) return;
+        AutoChestConfig cfg = Config;
+        try
+        {
+            if (ChestOrganizerService.IsMouseHoldingItem())
+            {
+                Notify(cfg, Text("MouseBusy"), new Color(255, 210, 120));
+                return;
+            }
+
+            if (ChestOrganizerService.SortPlayerInventory(player, cfg))
+            {
+                PlayCue(cfg, SoundID.Grab);
+                Notify(cfg, Text("InventorySorted"), new Color(130, 240, 170));
+            }
+            else
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("NothingToChange"), new Color(200, 220, 255));
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"SortPlayerInventory failed: {ex}");
+            Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+        }
+    }
+
+    public void RunDepositAction(Player player, bool silent)
+    {
+        if (!silent && !CheckCooldown()) return;
+        AutoChestConfig cfg = Config;
+        try
+        {
+            if (ChestOrganizerService.IsMouseHoldingItem())
+            {
+                if (!silent)
+                    Notify(cfg, Text("MouseBusy"), new Color(255, 210, 120));
+                return;
+            }
+
+            if (ChestOrganizerService.IsMultiplayerClient && player.chest < 0)
+            {
+                if (!silent)
+                    Notify(cfg, Text("MultiplayerDepositNotice"), new Color(255, 210, 120));
+                return;
+            }
+
+            if (ChestOrganizerService.SmartDepositNearby(player, cfg, out int moved, out int chests))
+            {
+                PlayCue(cfg, SoundID.Grab);
+                Notify(cfg, Text("DepositDone", moved, chests), new Color(110, 235, 255));
+            }
+            else if (!silent)
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("DepositNone"), new Color(200, 220, 255));
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"SmartDeposit failed: {ex}");
+            if (!silent)
+                Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+        }
+    }
+
+    public void RunRoomAction(Player player, bool forceConsolidate)
+    {
+        if (!CheckCooldown()) return;
+        AutoChestConfig cfg = Config;
+        try
+        {
+            if (ChestOrganizerService.IsMultiplayerClient)
+            {
+                if (player.chest != -1)
+                {
+                    bool sorted = ChestOrganizerService.SortOpenContainer(player, cfg);
+                    bool named = player.chest >= 0 && cfg.AutoNameChests &&
+                                 ChestOrganizerService.TryAutoNameWorldChest(player.chest, player, cfg, force: false);
+                    PlayCue(cfg, sorted || named ? SoundID.Grab : SoundID.MenuTick);
+                    string msg = (sorted, named) switch
+                    {
+                        (true, true) => Text("ContainerSortedNamed", Main.chest[player.chest].name ?? ""),
+                        (false, true) => Text("ContainerNamed", Main.chest[player.chest].name ?? ""),
+                        (true, false) => Text("ContainerSorted"),
+                        _ => Text("NothingToChange")
+                    };
+                    Notify(cfg, msg, new Color(130, 240, 170));
+                }
+                Notify(cfg, Text("MultiplayerClientNotice"), new Color(255, 210, 120));
+                return;
+            }
+
+            bool changed = ChestOrganizerService.OrganizeNearbyChests(
+                player,
+                cfg,
+                forceConsolidate,
+                out int chestsSorted,
+                out int stacksConsolidated,
+                out int chestsNamed,
+                out int nearbyCount);
+
+            if (nearbyCount == 0)
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("NoNearbyChests", cfg.NearbyChestRadius), new Color(255, 210, 120));
+                return;
+            }
+
+            if (changed)
+            {
+                PlayCue(cfg, SoundID.Grab);
+                string message;
+                if (stacksConsolidated > 0 && chestsNamed > 0)
+                    message = Text("RoomSortedConsolidatedNamed", chestsSorted, stacksConsolidated, chestsNamed);
+                else if (stacksConsolidated > 0)
+                    message = Text("RoomSortedConsolidated", chestsSorted, stacksConsolidated);
+                else if (chestsSorted > 0 && chestsNamed > 0)
+                    message = Text("RoomSortedNamed", chestsSorted, chestsNamed);
+                else if (chestsNamed > 0)
+                    message = Text("ChestsNamed", chestsNamed);
+                else
+                    message = Text("RoomSorted", chestsSorted);
+                Notify(cfg, message, new Color(130, 240, 170));
+            }
+            else
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("RoomNone"), new Color(200, 220, 255));
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"OrganizeNearbyChests failed: {ex}");
+            Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+        }
+    }
+
+    public void RunNameNearbyAction(Player player, bool force)
+    {
+        if (!CheckCooldown()) return;
+        AutoChestConfig cfg = Config;
+        try
+        {
+            if (ChestOrganizerService.IsMultiplayerClient)
+            {
+                if (player.chest >= 0)
+                {
+                    bool named = ChestOrganizerService.TryAutoNameWorldChest(player.chest, player, cfg, force);
+                    PlayCue(cfg, named ? SoundID.Grab : SoundID.MenuTick);
+                    Notify(cfg, named ? Text("ContainerNamed", Main.chest[player.chest].name ?? "") : Text("ChestsNamedNone"), new Color(130, 240, 170));
+                }
+                Notify(cfg, Text("MultiplayerRenameNotice"), new Color(255, 210, 120));
+                return;
+            }
+
+            bool any = ChestOrganizerService.AutoNameNearbyChests(player, cfg, force, out int chestsNamed, out int nearbyCount);
+            if (nearbyCount == 0)
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("NoNearbyChests", cfg.NearbyChestRadius), new Color(255, 210, 120));
+                return;
+            }
+
+            if (any)
+            {
+                PlayCue(cfg, SoundID.Grab);
+                Notify(cfg, Text("ChestsNamed", chestsNamed), new Color(130, 240, 170));
+            }
+            else
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("ChestsNamedNone"), new Color(200, 220, 255));
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"AutoNameNearbyChests failed: {ex}");
+            Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+        }
+    }
+
+    public static void PlayCue(AutoChestConfig cfg, int soundId)
+    {
+        if (!cfg.PlaySounds) return;
+        try
+        {
+            SoundEngine.PlaySound(soundId, -1, -1, 1, 0.85f, 0f);
+        }
+        catch
+        {
+            // Ignore audio failures cleanly.
+        }
+    }
+
+    public static void Notify(AutoChestConfig cfg, string text, Color color)
+    {
+        if (!cfg.ShowChatFeedback || string.IsNullOrEmpty(text))
+            return;
+        Main.NewText(text, color.R, color.G, color.B);
+    }
+
+    public static string Text(string key, params object?[] args)
+    {
+        string fullKey = $"Mods.AutoChestOrganizer.Messages.{key}";
+        return args.Length == 0 ? Language.GetTextValue(fullKey) : Language.GetTextValue(fullKey, args);
+    }
+
+    public static string UIText(string key)
+    {
+        return Language.GetTextValue($"Mods.AutoChestOrganizer.UI.{key}");
+    }
+}
+
+public class AutoChestPlayer : ModPlayer
+{
+    int lastChest = -1;
+    uint lastAutoDepositTick;
+    uint pendingPickupSortTick;
+    int lastBackpackSignature;
+    bool signatureInitialized;
+
+    public override void OnEnterWorld()
+    {
+        lastChest = Player.chest;
+        lastAutoDepositTick = Main.GameUpdateCount;
+        pendingPickupSortTick = 0;
+        lastBackpackSignature = ChestOrganizerService.ComputeBackpackSignature(Player);
+        signatureInitialized = true;
+    }
+
+    public override void PostUpdate()
+    {
+        if (Main.gameMenu || Player.whoAmI != Main.myPlayer || !Player.active)
+            return;
+
+        AutoChestConfig? cfg = AutoChestConfig.Instance;
+        if (cfg == null)
+            return;
+
+        int currentChest = Player.chest;
+        if (currentChest != lastChest)
+        {
+            int previousChest = lastChest;
+            lastChest = currentChest;
+
+            try
+            {
+                if (previousChest != -1 && cfg.AutoSortOnClose)
+                    SortContainerById(previousChest, cfg);
+
+                if (currentChest != -1 && cfg.AutoSortOnOpen)
+                {
+                    if (SortContainerById(currentChest, cfg))
+                        AutoChestSystem.PlayCue(cfg, SoundID.MenuTick);
+                }
+            }
+            catch (Exception ex)
+            {
+                Mod.Logger.Error($"Auto-sort on chest toggle failed: {ex}");
+            }
+        }
+
+        if (Player.dead)
+            return;
+
+        uint now = Main.GameUpdateCount;
+
+        // Debounced auto-sort backpack after picking up items (only while inventory is closed).
+        if (cfg.AutoSortInventoryOnPickup && !Main.playerInventory && !ChestOrganizerService.IsMouseHoldingItem())
+        {
+            int sig = ChestOrganizerService.ComputeBackpackSignature(Player);
+            if (!signatureInitialized)
+            {
+                lastBackpackSignature = sig;
+                signatureInitialized = true;
+            }
+            else if (sig != lastBackpackSignature)
+            {
+                lastBackpackSignature = sig;
+                pendingPickupSortTick = now + 30;
+            }
+            else if (pendingPickupSortTick != 0 && now >= pendingPickupSortTick)
+            {
+                pendingPickupSortTick = 0;
+                try
+                {
+                    if (ChestOrganizerService.SortPlayerInventory(Player, cfg))
+                        lastBackpackSignature = ChestOrganizerService.ComputeBackpackSignature(Player);
+                }
+                catch (Exception ex)
+                {
+                    Mod.Logger.Error($"Auto-sort inventory failed: {ex}");
+                }
+            }
+        }
+        else
+        {
+            pendingPickupSortTick = 0;
+            signatureInitialized = false;
+        }
+
+        // Periodic smart deposit into nearby chests (singleplayer / host only).
+        if (cfg.AutoDepositNearby &&
+            !Main.playerInventory &&
+            !ChestOrganizerService.IsMultiplayerClient &&
+            !ChestOrganizerService.IsMouseHoldingItem())
+        {
+            uint intervalTicks = (uint)(Math.Clamp(cfg.AutoDepositIntervalSeconds, 3, 30) * 60);
+            if (now - lastAutoDepositTick >= intervalTicks)
+            {
+                lastAutoDepositTick = now;
+                AutoChestSystem.Instance?.RunDepositAction(Player, silent: true);
+            }
+        }
+        else
+        {
+            lastAutoDepositTick = now;
+        }
+    }
+
+    bool SortContainerById(int chestId, AutoChestConfig cfg)
+    {
+        if (chestId >= 0)
+        {
+            bool sorted = ChestOrganizerService.SortWorldChest(chestId, Player, cfg);
+            bool named = cfg.AutoNameChests && ChestOrganizerService.TryAutoNameWorldChest(chestId, Player, cfg, force: false);
+            return sorted || named;
+        }
+
+        return chestId switch
+        {
+            -2 => ChestOrganizerService.SortStorage(Player.bank, ChestOrganizerService.NetSlotBank1_0, Player, cfg),
+            -3 => ChestOrganizerService.SortStorage(Player.bank2, ChestOrganizerService.NetSlotBank2_0, Player, cfg),
+            -4 => ChestOrganizerService.SortStorage(Player.bank3, ChestOrganizerService.NetSlotBank3_0, Player, cfg),
+            -5 => ChestOrganizerService.SortStorage(Player.bank4, ChestOrganizerService.NetSlotBank4_0, Player, cfg),
+            _ => false
+        };
+    }
+}
