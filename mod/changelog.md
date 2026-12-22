@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 — 2026-12-22
+
+- **Correção de compilação (`CS1501`):** substituídas todas as 7 chamadas `Item.TurnToAir(true)` (assinatura do tModLoader de PC) por `Item.TurnToAir()` sem argumentos (compatível com Terraria Mobile / Bunny Loader), limpando `favorited = false` via helper `ClearToAir`.
+- Atualizados stubs de teste, validação no empacotador (`tools/pack.py`), valores iniciais em `AutoChestConfig` e limpeza de botões estáticos em `AutoChestSystem.Unload()`.
+
 ## 1.1.0 — 2026-12-22
 
 - **Nomeação automática de baús:** nomeia baús sem nome conforme o conteúdo (ex.: `Minérios`, `Poções`, `Minérios e Blocos`, `Misto`), no idioma do jogo (PT-BR ou EN), respeitando o limite de 29 caracteres.

@@ -57,6 +57,9 @@ public class AutoChestSystem : ModSystem
         barUI = null;
         barState = null;
         barLayer = null;
+        OrganizeButton = null!;
+        DepositButton = null!;
+        SortInventoryButton = null!;
         Instance = null!;
     }
 

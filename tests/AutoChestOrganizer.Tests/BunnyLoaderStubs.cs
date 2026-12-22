@@ -335,7 +335,7 @@ namespace Terraria
         public bool summon => Data.summon;
         public string Name => Data.Name;
 
-        public void TurnToAir(bool fullReset = false)
+        public void TurnToAir()
         {
             if (IsNull) return;
             Data.type = 0;

@@ -33,6 +33,14 @@ public static class ChestOrganizerService
         return !mouse.IsNull && !mouse.IsAir;
     }
 
+    static void ClearToAir(Item item)
+    {
+        if (item.IsNull)
+            return;
+        item.TurnToAir();
+        item.favorited = false;
+    }
+
     public static bool IsValidWorldChest(int chestIndex, Player player, bool allowIgnored = false)
     {
         if (chestIndex < 0 || chestIndex >= Main.maxChests || chestIndex >= Main.chest.Length)
@@ -257,7 +265,7 @@ public static class ChestOrganizerService
                     if (airItem == null)
                     {
                         Item created = new Item(0);
-                        created.TurnToAir(true);
+                        ClearToAir(created);
                         handles.Add(new GameHandle(created.Pointer));
                         airItem = created;
                     }
@@ -352,7 +360,7 @@ public static class ChestOrganizerService
             {
                 Item absorbed = plan.AbsorbedItems[i];
                 if (!absorbed.IsNull)
-                    absorbed.TurnToAir(true);
+                    ClearToAir(absorbed);
             }
 
             bool syncNet = Main.netMode != NetmodeID.SinglePlayer;
@@ -368,14 +376,14 @@ public static class ChestOrganizerService
                 {
                     // Never write a null pointer into Terraria's Item[]; create a fresh air Item only if needed.
                     Item created = new Item(0);
-                    created.TurnToAir(true);
+                    ClearToAir(created);
                     handles.Add(new GameHandle(created.Pointer));
                     itemToPlace = created;
                 }
                 else if (target.IsEmpty)
                 {
-                    if (!itemToPlace.IsAir)
-                        itemToPlace.TurnToAir(true);
+                    if (!itemToPlace.IsAir || itemToPlace.favorited)
+                        ClearToAir(itemToPlace);
                 }
                 else if (target.StackChanged)
                 {
@@ -597,7 +605,7 @@ public static class ChestOrganizerService
 
                         if (playerItem.stack <= 0)
                         {
-                            playerItem.TurnToAir(true);
+                            ClearToAir(playerItem);
                             break;
                         }
                     }
@@ -617,7 +625,7 @@ public static class ChestOrganizerService
                         if (transfer == playerItem.stack)
                         {
                             chest.SetItem(s, playerItem);
-                            playerItem.TurnToAir(true);
+                            ClearToAir(playerItem);
                         }
                         else
                         {
@@ -771,7 +779,7 @@ public static class ChestOrganizerService
 
             if (srcItem.stack <= 0)
             {
-                srcItem.TurnToAir(true);
+                ClearToAir(srcItem);
                 stacksMerged++;
             }
             srcChest.SetItem(tr.SourceSlot, srcItem);

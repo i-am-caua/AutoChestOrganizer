@@ -20,6 +20,7 @@ BL0001_RE = re.compile(
     r"(?:\bMain\.)?\bnetMode\s*(?:==|!=)\s*(?:NetmodeID\.Server|2)\b|"
     r"\b(?:NetmodeID\.Server|2)\s*(?:==|!=)\s*(?:\bMain\.)?\bnetMode\b"
 )
+TURN_TO_AIR_ARGS_RE = re.compile(r"\.TurnToAir\s*\(\s*[^)\s]")
 
 SKIP_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 FORBIDDEN_SUFFIXES = {".csproj", ".sln", ".dll", ".pdb", ".user", ".suo"}
@@ -91,7 +92,7 @@ def validate() -> dict:
         except json.JSONDecodeError as exc:
             fail(f"Invalid HJSON/JSON syntax in {hjson.relative_to(MOD_DIR)}: {exc}")
 
-    # Check C# files for BL0001 (netMode == 2 / NetmodeID.Server).
+    # Check C# files for BL0001 (netMode == 2 / NetmodeID.Server) and PC-only TurnToAir(bool) calls.
     for cs in cs_files:
         text = cs.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), 1):
@@ -101,6 +102,12 @@ def validate() -> dict:
                 fail(
                     f"BL0001 violation in {cs.relative_to(MOD_DIR)}:{lineno}: "
                     f"'{match.group(0)}' (use (Main.netMode & NetmodeID.Server) != 0 instead)"
+                )
+            air_match = TURN_TO_AIR_ARGS_RE.search(stripped)
+            if air_match:
+                fail(
+                    f"Bunny Loader API violation in {cs.relative_to(MOD_DIR)}:{lineno}: "
+                    f"'{air_match.group(0)}' (Terraria.Item.TurnToAir() takes 0 arguments)"
                 )
 
     print(

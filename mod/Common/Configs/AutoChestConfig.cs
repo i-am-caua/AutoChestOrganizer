@@ -12,10 +12,10 @@ public class AutoChestConfig : ModConfig
 
     [Header("Automation")]
     [DefaultValue(true)]
-    public bool AutoSortOnOpen;
+    public bool AutoSortOnOpen = true;
 
     [DefaultValue(true)]
-    public bool AutoSortOnClose;
+    public bool AutoSortOnClose = true;
 
     [DefaultValue(false)]
     public bool AutoSortInventoryOnPickup;
@@ -26,14 +26,14 @@ public class AutoChestConfig : ModConfig
     [Range(3, 30)]
     [Increment(1)]
     [DefaultValue(6)]
-    public int AutoDepositIntervalSeconds;
+    public int AutoDepositIntervalSeconds = 6;
 
     [Header("AutoNaming")]
     [DefaultValue(true)]
-    public bool AutoNameChests;
+    public bool AutoNameChests = true;
 
     [DefaultValue(true)]
-    public bool UpdateAutoNamedChests;
+    public bool UpdateAutoNamedChests = true;
 
     [Header("Sorting")]
     [DefaultValue(SortMode.Category)]
@@ -43,20 +43,20 @@ public class AutoChestConfig : ModConfig
     public bool SortDescending;
 
     [DefaultValue(true)]
-    public bool MergeStacks;
+    public bool MergeStacks = true;
 
     [DefaultValue(true)]
-    public bool RespectFavorites;
+    public bool RespectFavorites = true;
 
     [DefaultValue(false)]
     public bool ConsolidateAcrossChests;
 
     [Header("SmartDeposit")]
     [DefaultValue(true)]
-    public bool SmartDepositByChestName;
+    public bool SmartDepositByChestName = true;
 
     [DefaultValue(true)]
-    public bool SmartDepositByMatchingItem;
+    public bool SmartDepositByMatchingItem = true;
 
     [DefaultValue(false)]
     public bool SmartDepositByDominantCategory;
@@ -64,18 +64,18 @@ public class AutoChestConfig : ModConfig
     [Range(10, 80)]
     [Increment(5)]
     [DefaultValue(40)]
-    public int NearbyChestRadius;
+    public int NearbyChestRadius = 40;
 
     [Header("Interface")]
     [DefaultValue(true)]
-    public bool ShowFloatingBar;
+    public bool ShowFloatingBar = true;
 
     [DefaultValue(FloatingBarPosition.TopCenter)]
     public FloatingBarPosition FloatingBarPosition;
 
     [DefaultValue(true)]
-    public bool PlaySounds;
+    public bool PlaySounds = true;
 
     [DefaultValue(true)]
-    public bool ShowChatFeedback;
+    public bool ShowChatFeedback = true;
 }

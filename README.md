@@ -10,10 +10,10 @@ Mod de organização automática de baús, bancos pessoais e mochila para **Terr
 
 ## Como instalar no celular
 
-1. Baixe o arquivo [`dist/AutoChestOrganizer-1.1.0.bl`](dist/AutoChestOrganizer-1.1.0.bl) para o seu celular Android.
+1. Baixe o arquivo [`dist/AutoChestOrganizer-1.1.1.bl`](dist/AutoChestOrganizer-1.1.1.bl) para o seu celular Android.
 2. Abra o **Bunny Loader**.
 3. Vá até a aba **Pacotes (Packages)** → toque em **Importar pacote (Import package)**.
-4. Selecione `AutoChestOrganizer-1.1.0.bl` e ative o mod.
+4. Selecione `AutoChestOrganizer-1.1.1.bl` e ative o mod.
 5. Inicie o Terraria pelo Bunny Loader.
    - Na **primeira vez**, o Bunny Loader compilará os arquivos `.cs` diretamente no celular usando Roslyn (leva alguns segundos apenas uma vez; depois o `.dll` fica em cache).
 
@@ -78,4 +78,4 @@ Mod de organização automática de baús, bancos pessoais e mochila para **Terr
 - `tools/generate_icon.py` — gerador do ícone pixel-art `128x128`
 - `tools/pack.py` — validador e empacotador determinístico `.bl`
 - `tests/AutoChestOrganizer.Tests/` — compilação de verificação (.NET 10 com warnings-as-errors) e testes unitários
-- `dist/AutoChestOrganizer-1.1.0.bl` — pacote pronto para importar no Bunny Loader
+- `dist/AutoChestOrganizer-1.1.1.bl` — pacote pronto para importar no Bunny Loader
