@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.1 — 2026-12-22
+
+- **Correção de compilação:** `Player.adjWater` não existe no Terraria Mobile; trocado por `adjWaterSource`.
+
 ## 2.0.0 — 2026-12-22
 
 - **Reorganização global inteligente da sala (`Sala` / `/org`):** redistribui itens de todos os baús gerenciados e da mochila (slots `10–49`), mescla pilhas compatíveis (respeitando prefixo e `short.MaxValue`), ordena baús fileira por fileira (de cima para baixo, da esquerda para a direita), agrupa por família com poucos baús, dedica **1 baú por categoria** quando há espaço suficiente e abre baú extra (`Blocos 2`, `Blocks 2`, ...) somente ao atingir 40/40 (mantendo baús sobressalentes limpos e vazios).

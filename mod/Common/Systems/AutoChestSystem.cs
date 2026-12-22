@@ -410,7 +410,7 @@ public class AutoChestSystem : ModSystem
                     adj[t] = true;
             }
 
-            player.adjWater |= cachedWater;
+            player.adjWaterSource |= cachedWater;
             player.adjHoney |= cachedHoney;
             player.adjLava |= cachedLava;
             player.alchemyTable |= cachedAlchemyTable;
@@ -549,7 +549,7 @@ public class AutoChestSystem : ModSystem
         unchecked
         {
             int hash = 17;
-            hash = hash * 31 + (player.adjWater ? 1 : 0);
+            hash = hash * 31 + (player.adjWaterSource ? 1 : 0);
             hash = hash * 31 + (player.adjHoney ? 1 : 0);
             hash = hash * 31 + (player.adjLava ? 1 : 0);
             hash = hash * 31 + (player.alchemyTable ? 1 : 0);

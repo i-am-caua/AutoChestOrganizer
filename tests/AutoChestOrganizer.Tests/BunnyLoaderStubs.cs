@@ -456,7 +456,7 @@ namespace Terraria
         public InventoryStorage bank3 => default;
         public InventoryStorage bank4 => default;
         public bool[] adjTile => Array.Empty<bool>();
-        public bool adjWater { get => false; set { } }
+        public bool adjWaterSource { get => false; set { } }
         public bool adjHoney { get => false; set { } }
         public bool adjLava { get => false; set { } }
         public bool alchemyTable { get => false; set { } }
