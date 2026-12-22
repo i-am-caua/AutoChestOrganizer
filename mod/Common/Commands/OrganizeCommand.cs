@@ -96,6 +96,19 @@ public class OrganizeCommand : ModCommand
                 system.SetExtensionVisible(true, notify: true);
                 break;
 
+            case "buscar":
+            case "find":
+            case "search":
+            case "procurar":
+            case "achar":
+            case "onde":
+                string query = args.Length > 1 ? string.Join(" ", args, 1, args.Length - 1).Trim() : "";
+                if (query.Length == 0)
+                    caller.Reply(AutoChestSystem.Text("SearchUsage"), new Color(255, 210, 120));
+                else
+                    system.RunSearchAction(caller.Player, query);
+                break;
+
             case "tags":
             case "tag":
             case "nomes":

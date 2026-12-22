@@ -11,7 +11,7 @@ using AutoChestOrganizerMod.Common.Configs;
 namespace AutoChestOrganizerMod.Common.Core;
 
 /// <summary>
-/// Runtime bridge between pure sorting/deposit logic and Terraria Mobile / Bunny Loader containers.
+/// Runtime bridge between pure sorting/rebalance/search/crafting logic and Terraria Mobile / Bunny Loader containers.
 /// </summary>
 public static class ChestOrganizerService
 {
@@ -24,6 +24,18 @@ public static class ChestOrganizerService
     public const int NetSlotBank2_0 = 139; // Safe (player.chest == -3)
     public const int NetSlotBank3_0 = 180; // Defender's Forge (player.chest == -4)
     public const int NetSlotBank4_0 = 220; // Void Vault (player.chest == -5)
+
+    const int MaxExtendedCraftingChests = 150;
+    const int MaxExtendedCraftingSlots = 4000;
+    const int MaxVisualTransfersPerRoom = 12;
+
+    public static readonly AutoChestRegistry Registry = new();
+    static readonly Dictionary<int, string> creativeGroupCache = new();
+
+    public static void ClearCaches()
+    {
+        creativeGroupCache.Clear();
+    }
 
     public static bool IsMultiplayerClient => Main.netMode == NetmodeID.MultiplayerClient;
 
@@ -89,6 +101,28 @@ public static class ChestOrganizerService
         return tileType >= 0 && tileType < oreSet.Length && oreSet[tileType];
     }
 
+    static string GetCreativeGroupName(Item template, int type)
+    {
+        if (type <= 0)
+            return "";
+
+        if (creativeGroupCache.TryGetValue(type, out string? cached))
+            return cached;
+
+        string name = "";
+        try
+        {
+            name = ContentSamples.CreativeHelper.GetItemGroup(template, out _).ToString();
+        }
+        catch
+        {
+            name = "";
+        }
+
+        creativeGroupCache[type] = name;
+        return name;
+    }
+
     public static ItemFacts ExtractFacts(Item item)
     {
         if (item.IsNull || item.IsAir)
@@ -150,7 +184,8 @@ public static class ChestOrganizerService
             Ranged = template.ranged,
             Magic = template.magic,
             Summon = template.summon,
-            Name = template.Name ?? ""
+            Name = template.Name ?? "",
+            CreativeGroup = GetCreativeGroupName(template, type)
         };
     }
 
@@ -171,7 +206,8 @@ public static class ChestOrganizerService
                 Favorited = raw.favorited,
                 Rarity = raw.rare,
                 IsCoin = raw.IsACoin,
-                Name = ""
+                Name = "",
+                CreativeGroup = ""
             };
             return true;
         }
@@ -190,6 +226,46 @@ public static class ChestOrganizerService
             RespectFavorites = config.RespectFavorites,
             MaxStackCap = maxStackCap
         };
+    }
+
+    static void SetChestName(Chest chest, Player player, string newName)
+    {
+        string trimmed = newName ?? "";
+        if (trimmed.Length > Chest.MaxNameLength)
+            trimmed = trimmed.Substring(0, Chest.MaxNameLength);
+
+        chest.name = trimmed;
+
+        if ((Main.netMode & NetmodeID.Server) != 0)
+        {
+            NetMessage.SendData(
+                MessageID.ChestName,
+                -1,
+                -1,
+                NetworkText.FromLiteral(trimmed),
+                chest.index,
+                chest.x,
+                chest.y,
+                0f,
+                0,
+                0,
+                0);
+        }
+        else if (Main.netMode == NetmodeID.MultiplayerClient && player.chest == chest.index)
+        {
+            NetMessage.SendData(
+                MessageID.SyncPlayerChest,
+                -1,
+                -1,
+                NetworkText.FromLiteral(trimmed),
+                chest.index,
+                1f,
+                0f,
+                0f,
+                0,
+                0,
+                0);
+        }
     }
 
     public static bool SortOpenContainer(Player player, AutoChestConfig config)
@@ -355,7 +431,6 @@ public static class ChestOrganizerService
             if (!plan.Changed)
                 return false;
 
-            // Clear fully absorbed items first so they become reusable air slots.
             for (int i = 0; i < plan.AbsorbedItems.Count; i++)
             {
                 Item absorbed = plan.AbsorbedItems[i];
@@ -374,7 +449,6 @@ public static class ChestOrganizerService
                 Item itemToPlace = target.Item;
                 if (itemToPlace.IsNull)
                 {
-                    // Never write a null pointer into Terraria's Item[]; create a fresh air Item only if needed.
                     Item created = new Item(0);
                     ClearToAir(created);
                     handles.Add(new GameHandle(created.Pointer));
@@ -418,7 +492,7 @@ public static class ChestOrganizerService
         }
     }
 
-    public static List<int> FindNearbyChests(Player player, int radiusTiles)
+    public static List<int> FindNearbyChests(Player player, int radiusTiles, bool allowIgnored = false)
     {
         var found = new List<(int Index, float DistSq)>();
         float maxDist = Math.Max(4, radiusTiles) * 16f;
@@ -428,7 +502,7 @@ public static class ChestOrganizerService
 
         for (int i = 0; i < limit; i++)
         {
-            if (!IsValidWorldChest(i, player))
+            if (!IsValidWorldChest(i, player, allowIgnored))
                 continue;
 
             Chest chest = Main.chest[i];
@@ -487,12 +561,13 @@ public static class ChestOrganizerService
         }
 
         string chestName = chest.name ?? "";
+        ChestRole role = Registry.ClassifyChestRole(chest.x, chest.y, chestName);
         return new DepositChestSnapshot
         {
             ChestIndex = chestIndex,
             Name = chestName,
-            IsIgnored = ChestNameParser.IsIgnored(chestName),
-            IsAutoOrUnnamed = string.IsNullOrWhiteSpace(chestName) || ChestNamer.IsAutoGeneratedName(chestName),
+            IsIgnored = role == ChestRole.Ignored,
+            IsAutoOrUnnamed = role == ChestRole.AutoManaged,
             OccupiedSlots = occupied,
             NameCategories = ChestNameParser.ParseCategories(chestName),
             ExistingTypes = types,
@@ -756,7 +831,6 @@ public static class ChestOrganizerService
 
         if (sortAndNameTouched)
         {
-            // Keep every touched chest neatly sorted (and auto-named if enabled).
             foreach (int chestIdx in touchedChests)
             {
                 SortWorldChest(chestIdx, player, config);
@@ -786,6 +860,9 @@ public static class ChestOrganizerService
         {
             int chestIdx = chestIndices[i];
             Chest chest = Main.chest[chestIdx];
+            if (Registry.ClassifyChestRole(chest.x, chest.y, chest.name) is ChestRole.Ignored or ChestRole.ManualProtected)
+                continue;
+
             int size = EffectiveChestSize(chest);
             List<ItemCategory> nameCats = ChestNameParser.ParseCategories(chest.name);
 
@@ -884,7 +961,8 @@ public static class ChestOrganizerService
 
         Chest chest = Main.chest[chestIndex];
         string currentName = chest.name ?? "";
-        if (!ChestNamer.CanRenameChest(currentName, config.UpdateAutoNamedChests, force))
+        bool isTracked = Registry.IsTrackedAutoNamed(chest.x, chest.y, currentName);
+        if (!ChestNamer.CanRenameChest(currentName, config.UpdateAutoNamedChests, force, isTracked))
             return false;
 
         int size = EffectiveChestSize(chest);
@@ -907,41 +985,13 @@ public static class ChestOrganizerService
             suggested = suggested.Substring(0, Chest.MaxNameLength);
 
         if (string.Equals(currentName, suggested, StringComparison.Ordinal))
+        {
+            Registry.RecordAutoName(chest.x, chest.y, suggested);
             return false;
-
-        chest.name = suggested;
-
-        if ((Main.netMode & NetmodeID.Server) != 0)
-        {
-            NetMessage.SendData(
-                MessageID.ChestName,
-                -1,
-                -1,
-                NetworkText.FromLiteral(suggested),
-                chest.index,
-                chest.x,
-                chest.y,
-                0f,
-                0,
-                0,
-                0);
-        }
-        else if (Main.netMode == NetmodeID.MultiplayerClient && player.chest == chestIndex)
-        {
-            NetMessage.SendData(
-                MessageID.SyncPlayerChest,
-                -1,
-                -1,
-                NetworkText.FromLiteral(suggested),
-                chest.index,
-                1f,
-                0f,
-                0f,
-                0,
-                0,
-                0);
         }
 
+        SetChestName(chest, player, suggested);
+        Registry.RecordAutoName(chest.x, chest.y, chest.name);
         return true;
     }
 
@@ -973,6 +1023,280 @@ public static class ChestOrganizerService
         }
 
         return chestsNamed > 0;
+    }
+
+    static bool RebalanceRoom(
+        Player player,
+        AutoChestConfig config,
+        List<int> nearby,
+        out int itemsDeposited,
+        out int chestsSorted,
+        out int stacksConsolidated,
+        out int chestsNamed,
+        out bool blockedByFullChests)
+    {
+        itemsDeposited = 0;
+        chestsSorted = 0;
+        stacksConsolidated = 0;
+        chestsNamed = 0;
+        blockedByFullChests = false;
+
+        var handles = new List<GameHandle>(nearby.Count * 16);
+        try
+        {
+            var chestInputs = new List<RoomChestInput<Item>>(nearby.Count);
+            for (int i = 0; i < nearby.Count; i++)
+            {
+                int chestIdx = nearby[i];
+                Chest chest = Main.chest[chestIdx];
+                if (chest.IsNull || chest.item.IsNull)
+                    continue;
+
+                string chestName = chest.name ?? "";
+                ChestRole role = Registry.ClassifyChestRole(chest.x, chest.y, chestName);
+                if (role is ChestRole.Ignored or ChestRole.ManualProtected)
+                    continue;
+
+                int size = EffectiveChestSize(chest);
+                var slots = new SlotEntry<Item>[size];
+
+                for (int s = 0; s < size; s++)
+                {
+                    ChestItem raw = chest.item[s];
+                    if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
+                    {
+                        slots[s] = new SlotEntry<Item>(s, default, default, 0, true, false);
+                        continue;
+                    }
+
+                    Item expanded = chest.GetItem(s);
+                    if (expanded.IsNull || expanded.IsAir)
+                    {
+                        slots[s] = new SlotEntry<Item>(s, default, default, 0, true, false);
+                        continue;
+                    }
+
+                    handles.Add(new GameHandle(expanded.Pointer));
+                    bool fav = expanded.favorited || raw.favorited;
+                    expanded.favorited = fav;
+                    ItemFacts facts = ExtractFacts(expanded);
+                    slots[s] = new SlotEntry<Item>(s, expanded, facts, expanded.stack, false, config.RespectFavorites && fav);
+                }
+
+                chestInputs.Add(new RoomChestInput<Item>
+                {
+                    ChestIndex = chestIdx,
+                    X = chest.x,
+                    Y = chest.y,
+                    Capacity = size,
+                    Role = role,
+                    Name = chestName,
+                    NameCategories = role == ChestRole.ManualTagged
+                        ? ChestNameParser.ParseCategories(chestName)
+                        : new List<ItemCategory>(),
+                    Slots = slots
+                });
+            }
+
+            if (chestInputs.Count == 0)
+                return false;
+
+            var backpackInputs = new List<BackpackItemInput<Item>>();
+            GameArray<Item> inv = player.inventory;
+            if (config.RoomActionDepositsBackpack && !IsMouseHoldingItem() && !inv.IsNull)
+            {
+                int end = Math.Min(BackpackEnd + 1, inv.Length);
+                for (int slot = BackpackStart; slot < end; slot++)
+                {
+                    Item item = inv[slot];
+                    if (item.IsNull || item.IsAir || item.favorited)
+                        continue;
+
+                    handles.Add(new GameHandle(item.Pointer));
+                    ItemFacts facts = ExtractFacts(item);
+                    if (facts.IsEmpty || facts.IsCoin)
+                        continue;
+
+                    backpackInputs.Add(new BackpackItemInput<Item>(slot, item, facts, item.stack));
+                }
+            }
+
+            SortOptions options = BuildOptions(config, short.MaxValue);
+            GlobalRoomRebalancePlan<Item> plan = SortEngine.PlanGlobalRoomRebalance(
+                chestInputs,
+                backpackInputs,
+                options,
+                IsPortugueseCulture(),
+                CanStackSafe);
+
+            Item? airItem = null;
+            bool syncNet = Main.netMode != NetmodeID.SinglePlayer;
+
+            // Step 1: Write all chest changes before modifying backpack slots (prevents any pointer aliasing).
+            for (int c = 0; c < plan.Chests.Count; c++)
+            {
+                ChestRebalancePlan<Item> chestPlan = plan.Chests[c];
+                if (!chestPlan.Changed)
+                    continue;
+
+                Chest chest = Main.chest[chestPlan.ChestIndex];
+                if (chest.IsNull)
+                    continue;
+
+                int size = chestPlan.Slots.Length;
+                for (int s = 0; s < size; s++)
+                {
+                    ChestRebalanceSlot<Item> target = chestPlan.Slots[s];
+                    if (target.Locked)
+                        continue;
+
+                    if (target.IsEmpty || target.Item.IsNull)
+                    {
+                        if (airItem == null)
+                        {
+                            Item created = new Item(0);
+                            ClearToAir(created);
+                            handles.Add(new GameHandle(created.Pointer));
+                            airItem = created;
+                        }
+
+                        chest.SetItem(s, airItem.Value);
+                    }
+                    else
+                    {
+                        int clampedStack = Math.Clamp(target.Stack, 1, short.MaxValue);
+                        if (target.FromBackpack || target.NeedsClone)
+                        {
+                            Item copy = target.Item.Clone();
+                            handles.Add(new GameHandle(copy.Pointer));
+                            copy.stack = clampedStack;
+                            copy.favorited = false;
+                            chest.SetItem(s, copy);
+                        }
+                        else
+                        {
+                            Item item = target.Item;
+                            if (item.stack != clampedStack)
+                                item.stack = clampedStack;
+                            chest.SetItem(s, item);
+                        }
+                    }
+
+                    if (syncNet)
+                        NetMessage.SendData(MessageID.SyncChestItem, -1, -1, default(NetworkText), chest.index, s, 0f, 0f, 0, 0, 0);
+                }
+
+                chestsSorted++;
+            }
+
+            // Step 2: Update backpack slots & emit transfer visuals (capped for performance).
+            int visualCount = 0;
+            if (!inv.IsNull)
+            {
+                for (int b = 0; b < plan.BackpackOutcomes.Count; b++)
+                {
+                    BackpackSlotOutcome outcome = plan.BackpackOutcomes[b];
+                    if (outcome.RemainingStack == outcome.OriginalStack)
+                        continue;
+
+                    Item playerItem = inv[outcome.BackpackSlot];
+                    if (playerItem.IsNull)
+                        continue;
+
+                    int itemType = playerItem.type;
+                    int lastPrefix = playerItem.prefix;
+
+                    if (outcome.RemainingStack <= 0)
+                        ClearToAir(playerItem);
+                    else
+                        playerItem.stack = outcome.RemainingStack;
+
+                    if (syncNet)
+                    {
+                        NetMessage.SendData(
+                            MessageID.SyncEquipment,
+                            -1,
+                            -1,
+                            default(NetworkText),
+                            player.whoAmI,
+                            NetSlotInventory0 + outcome.BackpackSlot,
+                            playerItem.IsAir ? 0 : lastPrefix,
+                            0f,
+                            0,
+                            0,
+                            0);
+                    }
+
+                    if (visualCount < MaxVisualTransfersPerRoom &&
+                        outcome.TargetChestIndex >= 0 &&
+                        outcome.TargetChestIndex < Main.chest.Length)
+                    {
+                        Chest targetChest = Main.chest[outcome.TargetChestIndex];
+                        if (!targetChest.IsNull)
+                        {
+                            TryVisualizeTransfer(player, targetChest, itemType);
+                            visualCount++;
+                        }
+                    }
+                }
+            }
+
+            // Step 3: Update names on AutoManaged chests only.
+            if (config.AutoNameChests)
+            {
+                for (int c = 0; c < plan.Chests.Count; c++)
+                {
+                    ChestRebalancePlan<Item> chestPlan = plan.Chests[c];
+                    if (chestPlan.Role != ChestRole.AutoManaged || chestPlan.SuggestedAutoName == null)
+                        continue;
+
+                    Chest chest = Main.chest[chestPlan.ChestIndex];
+                    if (chest.IsNull)
+                        continue;
+
+                    string currentName = chest.name ?? "";
+                    string suggested = chestPlan.SuggestedAutoName;
+                    if (suggested.Length > Chest.MaxNameLength)
+                        suggested = suggested.Substring(0, Chest.MaxNameLength);
+
+                    if (suggested.Length == 0)
+                    {
+                        if (currentName.Length > 0 && config.UpdateAutoNamedChests)
+                        {
+                            SetChestName(chest, player, "");
+                            Registry.Remove(chest.x, chest.y);
+                            chestsNamed++;
+                        }
+                        continue;
+                    }
+
+                    if (currentName.Length > 0 && !config.UpdateAutoNamedChests)
+                        continue;
+
+                    if (!string.Equals(currentName, suggested, StringComparison.Ordinal))
+                    {
+                        SetChestName(chest, player, suggested);
+                        Registry.RecordAutoName(chest.x, chest.y, chest.name);
+                        chestsNamed++;
+                    }
+                    else
+                    {
+                        Registry.RecordAutoName(chest.x, chest.y, currentName);
+                    }
+                }
+            }
+
+            itemsDeposited = plan.ItemsDepositedFromBackpack;
+            stacksConsolidated = plan.StacksMerged;
+            blockedByFullChests = plan.BlockedByFullChests;
+
+            return itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0 || chestsNamed > 0;
+        }
+        finally
+        {
+            for (int i = 0; i < handles.Count; i++)
+                handles[i].Dispose();
+        }
     }
 
     public static bool OrganizeNearbyChests(
@@ -1014,6 +1338,19 @@ public static class ChestOrganizerService
         if (nearby.Count == 0)
             return false;
 
+        if (config.GlobalRoomRebalance)
+        {
+            return RebalanceRoom(
+                player,
+                config,
+                nearby,
+                out itemsDeposited,
+                out chestsSorted,
+                out stacksConsolidated,
+                out chestsNamed,
+                out blockedByFullChests);
+        }
+
         if (config.RoomActionDepositsBackpack && !IsMouseHoldingItem())
             SmartDepositNearby(player, config, out itemsDeposited, out _, out blockedByFullChests, sortAndNameTouched: false);
 
@@ -1030,6 +1367,184 @@ public static class ChestOrganizerService
         }
 
         return itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0 || chestsNamed > 0;
+    }
+
+    public static List<ItemSearchMatch> SearchNearbyChests(Player player, AutoChestConfig config, string query)
+    {
+        if (player.IsNull || string.IsNullOrWhiteSpace(query))
+            return new List<ItemSearchMatch>();
+
+        List<int> candidates;
+        if (IsMultiplayerClient)
+        {
+            if (player.chest < 0 || !IsValidWorldChest(player.chest, player, allowIgnored: true))
+                return new List<ItemSearchMatch>();
+            candidates = new List<int> { player.chest };
+        }
+        else
+        {
+            int radius = Math.Max(config.NearbyChestRadius, config.CraftingChestRadius);
+            candidates = FindNearbyChests(player, radius, allowIgnored: true);
+        }
+
+        var inputs = new List<ItemSearchChestInput>(candidates.Count);
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            int chestIdx = candidates[i];
+            Chest chest = Main.chest[chestIdx];
+            if (chest.IsNull || chest.item.IsNull)
+                continue;
+
+            int size = EffectiveChestSize(chest);
+            var items = new List<(string ItemName, int Stack)>();
+            for (int s = 0; s < size; s++)
+            {
+                ChestItem raw = chest.item[s];
+                if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
+                    continue;
+
+                if (TryExtractSampleFacts(raw, out ItemFacts facts) && !string.IsNullOrWhiteSpace(facts.Name))
+                    items.Add((facts.Name, raw.stack));
+            }
+
+            if (items.Count > 0)
+            {
+                inputs.Add(new ItemSearchChestInput
+                {
+                    ChestIndex = chestIdx,
+                    X = chest.x,
+                    Y = chest.y,
+                    Name = chest.name ?? "",
+                    Items = items
+                });
+            }
+        }
+
+        int playerTileX = (int)(player.Center.X / 16f);
+        int playerTileY = (int)(player.Center.Y / 16f);
+        return SortEngine.SearchChests(query, playerTileX, playerTileY, inputs, IsPortugueseCulture());
+    }
+
+    public static IEnumerable<Item> CollectExtendedCraftingMaterials(
+        Player player,
+        AutoChestConfig config,
+        out ModPlayer.ItemConsumedCallback? itemConsumedCallback)
+    {
+        itemConsumedCallback = null;
+
+        if (Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active)
+            return Array.Empty<Item>();
+
+        if (!config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
+            return Array.Empty<Item>();
+
+        float posX = player.position.X;
+        float posY = player.position.Y;
+        float centerX = player.Center.X;
+        float centerY = player.Center.Y;
+        int radius = Math.Clamp(config.CraftingChestRadius, 40, 150);
+        int limit = Math.Min(Main.maxChests, Main.chest.Length);
+
+        var materials = new List<Item>();
+        var slotMap = new List<(int ChestIndex, int Slot)>();
+        int chestsAdded = 0;
+
+        for (int i = 0; i < limit && chestsAdded < MaxExtendedCraftingChests && materials.Count < MaxExtendedCraftingSlots; i++)
+        {
+            if (i == player.chest)
+                continue;
+
+            if (!IsValidWorldChest(i, player, allowIgnored: false))
+                continue;
+
+            Chest chest = Main.chest[i];
+            if (!CraftingRangeHelper.IsInExtendedCraftingBand(posX, posY, centerX, centerY, chest.x, chest.y, radius))
+                continue;
+
+            int size = EffectiveChestSize(chest);
+            bool anyFromChest = false;
+            for (int s = 0; s < size && materials.Count < MaxExtendedCraftingSlots; s++)
+            {
+                ChestItem raw = chest.item[s];
+                if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
+                    continue;
+
+                Item expanded = chest.GetItem(s);
+                if (expanded.IsNull || expanded.IsAir)
+                    continue;
+
+                materials.Add(expanded);
+                slotMap.Add((i, s));
+                anyFromChest = true;
+            }
+
+            if (anyFromChest)
+                chestsAdded++;
+        }
+
+        if (materials.Count == 0)
+            return Array.Empty<Item>();
+
+        itemConsumedCallback = (item, index) =>
+        {
+            if ((uint)index >= (uint)slotMap.Count)
+                return;
+
+            var (chestIdx, slot) = slotMap[index];
+            if (chestIdx < 0 || chestIdx >= Main.chest.Length)
+                return;
+
+            Chest targetChest = Main.chest[chestIdx];
+            if (targetChest.IsNull)
+                return;
+
+            targetChest.SetItem(slot, item);
+            if ((Main.netMode & NetmodeID.MultiplayerClient) != 0)
+                NetMessage.SendData(MessageID.SyncChestItem, -1, -1, default(NetworkText), chestIdx, slot, 0f, 0f, 0, 0, 0);
+        };
+
+        return materials;
+    }
+
+    public static int ComputeExtendedCraftingChestSignature(Player player, AutoChestConfig config)
+    {
+        if (Main.gameMenu || player.IsNull || !config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
+            return 0;
+
+        float posX = player.position.X;
+        float posY = player.position.Y;
+        float centerX = player.Center.X;
+        float centerY = player.Center.Y;
+        int radius = Math.Clamp(config.CraftingChestRadius, 40, 150);
+        int limit = Math.Min(Main.maxChests, Main.chest.Length);
+
+        unchecked
+        {
+            int hash = 17;
+            for (int i = 0; i < limit; i++)
+            {
+                if (i == player.chest || !IsValidWorldChest(i, player, allowIgnored: false))
+                    continue;
+
+                Chest chest = Main.chest[i];
+                if (!CraftingRangeHelper.IsInExtendedCraftingBand(posX, posY, centerX, centerY, chest.x, chest.y, radius))
+                    continue;
+
+                int size = EffectiveChestSize(chest);
+                int occupied = 0;
+                for (int s = 0; s < size; s++)
+                {
+                    if (!chest.item[s].IsAir)
+                        occupied++;
+                }
+
+                hash = hash * 31 + i;
+                hash = hash * 31 + chest.x;
+                hash = hash * 31 + chest.y;
+                hash = hash * 31 + occupied;
+            }
+            return hash;
+        }
     }
 
     public static int ComputeBackpackSignature(Player player)

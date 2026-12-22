@@ -12,7 +12,7 @@ internal static class Program
 
     static int Main()
     {
-        Test("Classify all 14 ItemCategory values", TestClassification);
+        Test("Classify all 17 ItemCategory values including CreativeGroup & tile heuristics", TestClassification);
         Test("Weapon sub-ranks order Melee < Ranged < Magic < Summon", TestWeaponSubRank);
         Test("ChestNameParser Portuguese & English tags + accents + ignore", TestChestNameParser);
         Test("SortEngine merges compatible stacks and respects prefix/maxStack/short.MaxValue/canStack", TestStackMerging);
@@ -25,12 +25,19 @@ internal static class Program
         Test("SortEngine.PlanCrossChestConsolidation respects favorites and short.MaxValue", TestConsolidationSafety);
         Test("ChestNamer single-category PT-BR/EN-US names round-trip with ChestNameParser", TestChestNamerSingleCategory);
         Test("ChestNamer two-category names fit MaxChestNameLength and round-trip both tags", TestChestNamerTwoCategories);
-        Test("ChestNamer handles mixed, empty, and coins-only chests", TestChestNamerMixedAndEdgeCases);
-        Test("ChestNamer.CanRenameChest protects custom and ignored names", TestChestNamerProtection);
+        Test("ChestNamer handles mixed, empty, coins-only, and overflow names", TestChestNamerMixedAndEdgeCases);
+        Test("ChestNamer.CanRenameChest protects custom and ignored names and respects tracked flag", TestChestNamerProtection);
         Test("ToolsDockLayout anchors below, flips above/right, and clamps to screen", TestToolsDockLayout);
         Test("PlanSmartCategorySeeds clusters items into 2 empty chests by family", TestSmartSeedTwoEmptyChests);
         Test("PlanSmartCategorySeeds assigns 1 empty chest per category when enough exist", TestSmartSeedManyEmptyChests);
         Test("RankDepositTargets protects custom names and #ignore during empty/overflow fill", TestSmartDepositProtectsCustomAndIgnoredChests);
+        Test("AutoChestRegistry tracks auto names, detects manual edits, and round-trips", TestAutoChestRegistryLifecycle);
+        Test("SortEngine.OrderChestsSpatially sorts top-to-bottom (±2 tiles), left-to-right", TestSpatialChestOrdering);
+        Test("PlanGlobalRoomRebalance early game: 2 empty chests + messy backpack", TestGlobalRebalanceTwoChestsEarlyGame);
+        Test("PlanGlobalRoomRebalance expansion & overflow: 16 chests, 40/40 overflow, idempotence", TestGlobalRebalanceExpansionAndOverflow);
+        Test("PlanGlobalRoomRebalance respects manual tagged, protected, #ignore, chest favorites & full chests", TestGlobalRebalanceRespectsManualProtectedTaggedIgnoredAndFavorites);
+        Test("SortEngine.SearchChests finds partial accent-insensitive items with cardinal directions", TestItemSearchAndDirection);
+        Test("CraftingRangeHelper.IsInExtendedCraftingBand excludes vanilla 600px circle to prevent double-counting", TestCraftingExtendedBandDedup);
 
         Console.WriteLine($"Tests completed: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
@@ -106,7 +113,8 @@ internal static class Program
         bool ranged = false,
         bool magic = false,
         bool summon = false,
-        string name = "") => new()
+        string name = "",
+        string creativeGroup = "") => new()
     {
         Type = type,
         Stack = stack,
@@ -150,7 +158,8 @@ internal static class Program
         Ranged = ranged,
         Magic = magic,
         Summon = summon,
-        Name = name
+        Name = name,
+        CreativeGroup = creativeGroup
     };
 
     static void TestClassification()
@@ -158,26 +167,43 @@ internal static class Program
         AssertEqual(ItemCategory.Coins, ItemClassifier.Classify(Make(73, isCoin: true, name: "Gold Coin")), "Coin");
         AssertEqual(ItemCategory.Tools, ItemClassifier.Classify(Make(1, pick: 35, damage: 5, name: "Iron Pickaxe")), "Pickaxe");
         AssertEqual(ItemCategory.Tools, ItemClassifier.Classify(Make(2, axe: 10, damage: 6, name: "Iron Axe")), "Axe");
-        AssertEqual(ItemCategory.Tools, ItemClassifier.Classify(Make(3, fishingPole: 20, name: "Fisher of Souls")), "FishingPole");
+        AssertEqual(ItemCategory.Fishing, ItemClassifier.Classify(Make(3, fishingPole: 20, name: "Fisher of Souls")), "FishingPole");
+        AssertEqual(ItemCategory.Fishing, ItemClassifier.Classify(Make(11, bait: 25, name: "Worm")), "Bait");
+        AssertEqual(ItemCategory.Fishing, ItemClassifier.Classify(Make(501, name: "Bass", creativeGroup: "Fish")), "Fish");
+        AssertEqual(ItemCategory.Fishing, ItemClassifier.Classify(Make(502, name: "Wooden Crate", creativeGroup: "Crates")), "Crate");
         AssertEqual(ItemCategory.Weapons, ItemClassifier.Classify(Make(4, damage: 50, melee: true, name: "Terra Blade")), "Sword");
         AssertEqual(ItemCategory.Armor, ItemClassifier.Classify(Make(5, headSlot: 1, name: "Gold Helmet")), "Armor");
         AssertEqual(ItemCategory.Accessories, ItemClassifier.Classify(Make(6, accessory: true, name: "Hermes Boots")), "Accessory");
         AssertEqual(ItemCategory.VanityAndDyes, ItemClassifier.Classify(Make(7, vanity: true, headSlot: 2, name: "Top Hat")), "Vanity");
         AssertEqual(ItemCategory.VanityAndDyes, ItemClassifier.Classify(Make(8, dye: 1, name: "Red Dye")), "Dye");
         AssertEqual(ItemCategory.VanityAndDyes, ItemClassifier.Classify(Make(9, paint: 1, name: "Red Paint")), "Paint");
-        AssertEqual(ItemCategory.AmmoAndBait, ItemClassifier.Classify(Make(10, ammo: 40, damage: 5, name: "Wooden Arrow")), "Arrow");
-        AssertEqual(ItemCategory.AmmoAndBait, ItemClassifier.Classify(Make(11, bait: 25, name: "Worm")), "Bait");
+        AssertEqual(ItemCategory.AmmoAndExplosives, ItemClassifier.Classify(Make(10, ammo: 40, damage: 5, name: "Wooden Arrow")), "Arrow");
+        AssertEqual(ItemCategory.AmmoAndExplosives, ItemClassifier.Classify(Make(166, damage: 100, consumable: true, name: "Bomb", creativeGroup: "Bombs")), "Bomb");
         AssertEqual(ItemCategory.PotionsAndFood, ItemClassifier.Classify(Make(12, potion: true, healLife: 100, consumable: true, name: "Healing Potion")), "HealingPotion");
         AssertEqual(ItemCategory.PotionsAndFood, ItemClassifier.Classify(Make(13, consumable: true, buffType: 26, name: "Cooked Fish")), "Food");
         AssertEqual(ItemCategory.MountsAndPets, ItemClassifier.Classify(Make(14, mountType: 1, name: "Slimy Saddle")), "Mount");
+        AssertEqual(ItemCategory.MountsAndPets, ItemClassifier.Classify(Make(503, name: "Amethyst Hook", creativeGroup: "Hook")), "Hook");
+        AssertEqual(ItemCategory.MountsAndPets, ItemClassifier.Classify(Make(504, name: "Minecart", creativeGroup: "Minecart")), "Minecart");
+        AssertEqual(ItemCategory.MountsAndPets, ItemClassifier.Classify(Make(505, name: "Shadow Orb", creativeGroup: "LightPet")), "LightPet");
         AssertEqual(ItemCategory.OresAndBars, ItemClassifier.Classify(Make(15, createTile: 7, tileSolid: true, tileIsOre: true, material: true, name: "Copper Ore")), "Ore");
         AssertEqual(ItemCategory.OresAndBars, ItemClassifier.Classify(Make(16, createTile: 239, tileFrameImportant: true, material: true, name: "Gold Bar")), "GoldBarEN");
         AssertEqual(ItemCategory.OresAndBars, ItemClassifier.Classify(Make(17, material: true, name: "Barra de Ferro")), "GoldBarPT");
+        AssertEqual(ItemCategory.OresAndBars, ItemClassifier.Classify(Make(182, material: true, name: "Diamond")), "DiamondGem");
+        AssertEqual(ItemCategory.HerbsAndSeeds, ItemClassifier.Classify(Make(313, createTile: 82, material: true, name: "Daybloom")), "HerbTile82");
+        AssertEqual(ItemCategory.HerbsAndSeeds, ItemClassifier.Classify(Make(307, name: "Daybloom Seeds", creativeGroup: "AlchemySeeds")), "HerbSeedGroup");
+        AssertEqual(ItemCategory.HerbsAndSeeds, ItemClassifier.Classify(Make(27, createTile: 20, name: "Acorn")), "Acorn");
+        AssertEqual(ItemCategory.HerbsAndSeeds, ItemClassifier.Classify(Make(62, createTile: 2, tileSolid: true, name: "Grass Seeds")), "GrassSeeds");
         AssertEqual(ItemCategory.BlocksAndWalls, ItemClassifier.Classify(Make(18, createTile: 2, tileSolid: true, name: "Dirt Block")), "Block");
         AssertEqual(ItemCategory.BlocksAndWalls, ItemClassifier.Classify(Make(19, createWall: 2, name: "Stone Wall")), "Wall");
-        AssertEqual(ItemCategory.FurnitureAndDecor, ItemClassifier.Classify(Make(20, createTile: 14, tileFrameImportant: true, name: "Wooden Table")), "Furniture");
-        AssertEqual(ItemCategory.FurnitureAndDecor, ItemClassifier.Classify(Make(21, mech: true, name: "Wire")), "Wiring");
+        AssertEqual(ItemCategory.FurnitureAndStations, ItemClassifier.Classify(Make(20, createTile: 14, tileFrameImportant: true, name: "Wooden Table")), "Furniture");
+        AssertEqual(ItemCategory.FurnitureAndStations, ItemClassifier.Classify(Make(33, createTile: 17, tileFrameImportant: true, name: "Furnace", creativeGroup: "CraftingObjects")), "Furnace");
+        AssertEqual(ItemCategory.FurnitureAndStations, ItemClassifier.Classify(Make(21, mech: true, name: "Wire")), "Wiring");
+        AssertEqual(ItemCategory.TrophiesAndBanners, ItemClassifier.Classify(Make(1682, createTile: 91, tileFrameImportant: true, name: "Slime Banner")), "Banner");
+        AssertEqual(ItemCategory.TrophiesAndBanners, ItemClassifier.Classify(Make(1360, createTile: 240, tileFrameImportant: true, name: "Eye of Cthulhu Trophy")), "Trophy");
+        AssertEqual(ItemCategory.TrophiesAndBanners, ItemClassifier.Classify(Make(4924, createTile: 617, tileFrameImportant: true, name: "Eye of Cthulhu Relic")), "Relic");
+        AssertEqual(ItemCategory.TrophiesAndBanners, ItemClassifier.Classify(Make(506, createTile: 105, tileFrameImportant: true, name: "Heart Statue")), "Statue");
         AssertEqual(ItemCategory.Materials, ItemClassifier.Classify(Make(22, material: true, name: "Gel")), "Material");
+        AssertEqual(ItemCategory.Materials, ItemClassifier.Classify(Make(43, consumable: true, name: "Suspicious Looking Eye", creativeGroup: "BossSpawners")), "BossSummon");
         AssertEqual(ItemCategory.Misc, ItemClassifier.Classify(Make(23, name: "Old Shoe")), "Misc");
     }
 
@@ -195,8 +221,11 @@ internal static class Program
         Assert(minerios.Contains(ItemCategory.BlocksAndWalls), "Blocos -> BlocksAndWalls");
 
         Assert(ChestNameParser.ParseCategories("pocoes").Contains(ItemCategory.PotionsAndFood), "pocoes without accent");
-        Assert(ChestNameParser.ParseCategories("Munição & Iscas").Contains(ItemCategory.AmmoAndBait), "Munição & Iscas");
-        Assert(ChestNameParser.ParseCategories("Ores / Bars").Contains(ItemCategory.OresAndBars), "Ores / Bars EN");
+        Assert(ChestNameParser.ParseCategories("Munição & Bombas").Contains(ItemCategory.AmmoAndExplosives), "Munição & Bombas");
+        Assert(ChestNameParser.ParseCategories("Pesca e Iscas").Contains(ItemCategory.Fishing), "Pesca e Iscas");
+        Assert(ChestNameParser.ParseCategories("Ervas e Sementes").Contains(ItemCategory.HerbsAndSeeds), "Ervas e Sementes");
+        Assert(ChestNameParser.ParseCategories("Troféus e Banners").Contains(ItemCategory.TrophiesAndBanners), "Troféus e Banners");
+        Assert(ChestNameParser.ParseCategories("Ores / Bars / Gems").Contains(ItemCategory.OresAndBars), "Ores / Bars / Gems EN");
         Assert(ChestNameParser.ParseCategories("Armas").Contains(ItemCategory.Weapons), "Armas PT");
         Assert(ChestNameParser.ParseCategories("Acessórios").Contains(ItemCategory.Accessories), "Acessórios PT");
 
@@ -220,10 +249,8 @@ internal static class Program
             new(0, new MockItem { Type = 10, Prefix = 0 }, Make(10, stack: 60, maxStack: 99), 60, false, false),
             new(1, new MockItem { Type = 10, Prefix = 0 }, Make(10, stack: 60, maxStack: 99), 60, false, false),
             new(2, new MockItem { Type = 10, Prefix = 5 }, Make(10, stack: 10, maxStack: 99, prefix: 5), 10, false, false),
-            // Different StackableFlag should not merge when canStack rejects it.
             new(3, new MockItem { Type = 20, StackableFlag = true }, Make(20, stack: 5, maxStack: 99), 5, false, false),
             new(4, new MockItem { Type = 20, StackableFlag = false }, Make(20, stack: 5, maxStack: 99), 5, false, false),
-            // World chest short.MaxValue cap check.
             new(5, new MockItem { Type = 30 }, Make(30, stack: 30000, maxStack: 99999), 30000, false, false),
             new(6, new MockItem { Type = 30 }, Make(30, stack: 10000, maxStack: 99999), 10000, false, false),
         };
@@ -366,43 +393,11 @@ internal static class Program
 
         var chests = new List<DepositChestSnapshot>
         {
-            new()
-            {
-                ChestIndex = 1,
-                Name = "Misc",
-                DominantCategory = ItemCategory.OresAndBars,
-                EmptySlots = 5
-            },
-            new()
-            {
-                ChestIndex = 2,
-                Name = "Random",
-                ExistingTypes = new HashSet<int> { 100 },
-                ExistingTypePrefixes = new HashSet<(int, int)> { (100, 0) },
-                EmptySlots = 5
-            },
-            new()
-            {
-                ChestIndex = 3,
-                Name = "Minérios",
-                NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars },
-                EmptySlots = 5
-            },
-            new()
-            {
-                ChestIndex = 4,
-                Name = "Minérios #ignore",
-                IsIgnored = true,
-                NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars },
-                EmptySlots = 10
-            },
-            new()
-            {
-                ChestIndex = 5,
-                Name = "Minérios Full",
-                NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars },
-                EmptySlots = 0
-            },
+            new() { ChestIndex = 1, Name = "Misc", DominantCategory = ItemCategory.OresAndBars, EmptySlots = 5 },
+            new() { ChestIndex = 2, Name = "Random", ExistingTypes = new HashSet<int> { 100 }, ExistingTypePrefixes = new HashSet<(int, int)> { (100, 0) }, EmptySlots = 5 },
+            new() { ChestIndex = 3, Name = "Minérios", NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars }, EmptySlots = 5 },
+            new() { ChestIndex = 4, Name = "Minérios #ignore", IsIgnored = true, NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars }, EmptySlots = 10 },
+            new() { ChestIndex = 5, Name = "Minérios Full", NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars }, EmptySlots = 0 },
         };
 
         var ranked = SortEngine.RankDepositTargets(in ore, chests, true, true, true);
@@ -524,8 +519,14 @@ internal static class Program
         string? enMixed = ChestNamer.SuggestName(mixed, portuguese: false);
         AssertEqual("Misto", ptMixed, "Mixed PT");
         AssertEqual("Mixed", enMixed, "Mixed EN");
+        Assert(ChestNamer.IsMixedLabel(ptMixed) && ChestNamer.IsMixedLabel(enMixed), "IsMixedLabel works");
         AssertEqual(0, ChestNameParser.ParseCategories(ptMixed).Count, "Misto must not trigger Misc tag");
         AssertEqual(0, ChestNameParser.ParseCategories(enMixed).Count, "Mixed must not trigger Misc tag");
+
+        AssertEqual("Blocos 2", ChestNamer.FormatOverflowName("Blocos", 2), "Overflow name PT");
+        AssertEqual("Blocks 3", ChestNamer.FormatOverflowName("Blocks", 3), "Overflow name EN");
+        Assert(ChestNamer.IsAutoGeneratedName("Blocos 2"), "Overflow PT recognized as auto-generated");
+        Assert(ChestNamer.IsAutoGeneratedName("Blocks 3"), "Overflow EN recognized as auto-generated");
     }
 
     static void TestChestNamerProtection()
@@ -535,6 +536,7 @@ internal static class Program
         Assert(ChestNamer.CanRenameChest("Minérios", updateAutoNamed: true, force: false), "Auto-named allowed when update enabled");
         Assert(!ChestNamer.CanRenameChest("Minérios", updateAutoNamed: false, force: false), "Auto-named protected when update disabled");
         Assert(!ChestNamer.CanRenameChest("Meus Tesouros", updateAutoNamed: true, force: false), "Custom name protected without force");
+        Assert(ChestNamer.CanRenameChest("CustomTracked", updateAutoNamed: true, force: false, isTrackedAutoNamed: true), "Tracked auto-named allowed");
         Assert(ChestNamer.CanRenameChest("Meus Tesouros", updateAutoNamed: false, force: true), "Custom name allowed with force");
         Assert(!ChestNamer.CanRenameChest("Baú #ignore", updateAutoNamed: true, force: true), "#ignore ALWAYS protected");
         Assert(!ChestNamer.CanRenameChest("!trancar", updateAutoNamed: true, force: true), "!trancar ALWAYS protected");
@@ -543,23 +545,19 @@ internal static class Program
 
     static void TestToolsDockLayout()
     {
-        // Standard below placement.
-        var (x1, y1) = ToolsDockLayout.ComputeAnchor(100, 120, 160, 44, 186f, 92f, 1280f, 720f);
+        var (x1, y1) = ToolsDockLayout.ComputeAnchor(100, 120, 160, 44, 186f, 90f, 1280f, 720f);
         AssertEqual(100f, x1, "Below X aligns to region X");
         AssertEqual(170f, y1, "Below Y = regionBottom + gap");
 
-        // Near bottom edge: flips above.
-        var (x2, y2) = ToolsDockLayout.ComputeAnchor(100, 620, 160, 44, 186f, 92f, 1280f, 720f);
+        var (x2, y2) = ToolsDockLayout.ComputeAnchor(100, 620, 160, 44, 186f, 90f, 1280f, 720f);
         AssertEqual(100f, x2, "Above X aligns to region X");
-        AssertEqual(522f, y2, "Above Y = regionY - panelHeight - gap");
+        AssertEqual(524f, y2, "Above Y = regionY - panelHeight - gap");
 
-        // Tall region spanning vertically so neither below nor above fits: falls back to right.
-        var (x3, y3) = ToolsDockLayout.ComputeAnchor(100, 50, 160, 220, 186f, 92f, 800f, 300f);
+        var (x3, y3) = ToolsDockLayout.ComputeAnchor(100, 50, 160, 220, 186f, 90f, 800f, 300f);
         AssertEqual(266f, x3, "Right fallback X = regionRight + gap");
         AssertEqual(50f, y3, "Right fallback Y aligns to region Y");
 
-        // Near right edge and narrow/short screen: clamps inside screen margins.
-        var (x4, y4) = ToolsDockLayout.ComputeAnchor(750, 40, 120, 40, 186f, 92f, 800f, 300f);
+        var (x4, y4) = ToolsDockLayout.ComputeAnchor(750, 40, 120, 40, 186f, 90f, 800f, 300f);
         AssertEqual(800f - 186f - ToolsDockLayout.Margin, x4, "Right-edge X clamped inside screen");
         AssertEqual(86f, y4, "Clamped Y sits below region");
     }
@@ -585,7 +583,7 @@ internal static class Program
         };
 
         var seeds = SortEngine.PlanSmartCategorySeeds(backpack, chests, true, true, true);
-        AssertEqual(seeds[ItemCategory.BlocksAndWalls], seeds[ItemCategory.FurnitureAndDecor], "BuildingAndDecor shares Chest 0");
+        AssertEqual(seeds[ItemCategory.BlocksAndWalls], seeds[ItemCategory.FurnitureAndStations], "BuildingAndDecor shares Chest 0");
         AssertEqual(seeds[ItemCategory.OresAndBars], seeds[ItemCategory.Materials], "MiningAndCrafting shares Chest 1");
         Assert(seeds[ItemCategory.BlocksAndWalls] != seeds[ItemCategory.OresAndBars], "BuildingAndDecor and MiningAndCrafting split across the 2 empty chests");
 
@@ -634,5 +632,315 @@ internal static class Program
         Assert(!targets.Any(t => t.ChestIndex == 1), "#ignore chest must never receive overflow");
         AssertEqual(3, targets[0].ChestIndex, "Misto/unnamed auto chest preferred over category-specific Minérios");
         Assert(targets.Any(t => t.ChestIndex == 2), "Auto-named Minérios available only as last-resort overflow");
+    }
+
+    static void TestAutoChestRegistryLifecycle()
+    {
+        var reg = new AutoChestRegistry();
+        AssertEqual(ChestRole.AutoManaged, reg.ClassifyChestRole(10, 20, ""), "Unnamed is AutoManaged");
+        AssertEqual(ChestRole.AutoManaged, reg.ClassifyChestRole(10, 20, "Misto"), "Misto is AutoManaged");
+
+        reg.RecordAutoName(10, 20, "Minérios");
+        Assert(reg.IsTrackedAutoNamed(10, 20, "Minérios"), "Tracked name matches");
+        AssertEqual(ChestRole.AutoManaged, reg.ClassifyChestRole(10, 20, "Minérios"), "Tracked auto-name stays AutoManaged");
+
+        // Manual edit to tagged name removes tracking and converts to ManualTagged.
+        AssertEqual(ChestRole.ManualTagged, reg.ClassifyChestRole(10, 20, "Poções"), "Edited to Poções -> ManualTagged");
+        Assert(!reg.IsTrackedAutoNamed(10, 20, "Minérios"), "Old tracking cleared on mismatch");
+
+        // Manual edit to freeform name converts to ManualProtected.
+        reg.RecordAutoName(15, 20, "Blocos");
+        AssertEqual(ChestRole.ManualProtected, reg.ClassifyChestRole(15, 20, "Meus Tesouros"), "Edited to custom -> ManualProtected");
+        AssertEqual(ChestRole.Ignored, reg.ClassifyChestRole(15, 20, "Meus #ignore"), "#ignore is Ignored");
+
+        // Export/Import round-trip + prune.
+        reg.RecordAutoName(100, 200, "Armas");
+        reg.RecordAutoName(300, 400, "Blocos 2");
+        var saved = reg.ExportEntries();
+        var loaded = new AutoChestRegistry();
+        loaded.ImportEntries(saved);
+        AssertEqual(2, loaded.Count, "Round-trip count preserved");
+        loaded.PruneMissing(new HashSet<(int X, int Y)> { (100, 200) });
+        AssertEqual(1, loaded.Count, "Missing coord pruned");
+        Assert(loaded.IsTrackedAutoNamed(100, 200, "Armas"), "Existing coord retained");
+    }
+
+    static void TestSpatialChestOrdering()
+    {
+        var chests = new[]
+        {
+            (Id: "R2-R", X: 30, Y: 20),
+            (Id: "R1-R", X: 25, Y: 10),
+            (Id: "R2-L", X: 10, Y: 21), // within ±2 tiles of Y=20
+            (Id: "R1-L", X: 12, Y: 11), // within ±2 tiles of Y=10
+            (Id: "R1-M", X: 18, Y: 12), // within ±2 tiles of Y=10
+        };
+
+        var ordered = SortEngine.OrderChestsSpatially(chests, c => c.X, c => c.Y, rowToleranceTiles: 2);
+        var ids = ordered.Select(c => c.Id).ToArray();
+        AssertEqual("R1-L", ids[0], "Row 1 left");
+        AssertEqual("R1-M", ids[1], "Row 1 middle");
+        AssertEqual("R1-R", ids[2], "Row 1 right");
+        AssertEqual("R2-L", ids[3], "Row 2 left");
+        AssertEqual("R2-R", ids[4], "Row 2 right");
+    }
+
+    static SlotEntry<MockItem>[] EmptySlots(int capacity)
+    {
+        var arr = new SlotEntry<MockItem>[capacity];
+        for (int i = 0; i < capacity; i++)
+            arr[i] = new SlotEntry<MockItem>(i, new MockItem(), default, 0, true, false);
+        return arr;
+    }
+
+    static RoomChestInput<MockItem> MakeRoomChest(int index, int x, int y, ChestRole role, string name = "", int capacity = 40) => new()
+    {
+        ChestIndex = index,
+        X = x,
+        Y = y,
+        Capacity = capacity,
+        Role = role,
+        Name = name,
+        NameCategories = role == ChestRole.ManualTagged ? ChestNameParser.ParseCategories(name) : new List<ItemCategory>(),
+        Slots = EmptySlots(capacity)
+    };
+
+    static void PutChestItem(RoomChestInput<MockItem> chest, int slot, ItemFacts facts, bool locked = false)
+    {
+        chest.Slots[slot] = new SlotEntry<MockItem>(slot, new MockItem { Type = facts.Type, Prefix = facts.Prefix }, facts, facts.Stack, false, locked);
+    }
+
+    static Dictionary<(int Type, int Prefix), int> SumTotals(GlobalRoomRebalancePlan<MockItem> plan, IEnumerable<BackpackItemInput<MockItem>> backpack)
+    {
+        var totals = new Dictionary<(int, int), int>();
+        foreach (var c in plan.Chests)
+        {
+            foreach (var s in c.Slots)
+            {
+                if (s.IsEmpty) continue;
+                var key = (s.Type, s.Prefix);
+                totals.TryGetValue(key, out int prev);
+                totals[key] = prev + s.Stack;
+            }
+        }
+        var bpMap = backpack.ToDictionary(b => b.BackpackSlot);
+        foreach (var outcome in plan.BackpackOutcomes)
+        {
+            if (outcome.RemainingStack <= 0) continue;
+            var f = bpMap[outcome.BackpackSlot].Facts;
+            var key = (f.Type, f.Prefix);
+            totals.TryGetValue(key, out int prev);
+            totals[key] = prev + outcome.RemainingStack;
+        }
+        return totals;
+    }
+
+    static void TestGlobalRebalanceTwoChestsEarlyGame()
+    {
+        var c0 = MakeRoomChest(0, 10, 10, ChestRole.AutoManaged);
+        var c1 = MakeRoomChest(1, 14, 10, ChestRole.AutoManaged);
+
+        var backpack = new List<BackpackItemInput<MockItem>>
+        {
+            new(10, new MockItem { Type = 1 }, Make(1, stack: 50, maxStack: 999, createTile: 2, tileSolid: true, name: "Dirt"), 50),
+            new(11, new MockItem { Type = 1 }, Make(1, stack: 30, maxStack: 999, createTile: 2, tileSolid: true, name: "Dirt"), 30),
+            new(12, new MockItem { Type = 2 }, Make(2, stack: 10, maxStack: 999, createTile: 7, tileSolid: true, tileIsOre: true, material: true, name: "Copper Ore"), 10),
+            new(13, new MockItem { Type = 3 }, Make(3, stack: 5, maxStack: 99, potion: true, healLife: 50, name: "Potion"), 5),
+            new(14, new MockItem { Type = 4 }, Make(4, stack: 1, maxStack: 1, damage: 20, melee: true, name: "Sword"), 1),
+        };
+
+        var before = backpack.GroupBy(b => (b.Facts.Type, b.Facts.Prefix)).ToDictionary(g => g.Key, g => g.Sum(x => x.Stack));
+        var plan = SortEngine.PlanGlobalRoomRebalance(new[] { c0, c1 }, backpack, SortOptions.Default, portuguese: true);
+        var after = SumTotals(plan, backpack);
+
+        Assert(plan.Changed, "Plan must change");
+        Assert(!plan.BlockedByFullChests, "Plenty of space");
+        AssertEqual(96, plan.ItemsDepositedFromBackpack, "All 96 items deposited");
+        Assert(plan.BackpackOutcomes.All(o => o.RemainingStack == 0), "Backpack fully emptied");
+        Assert(plan.Chests.All(c => c.ItemsCount > 0 && !string.IsNullOrEmpty(c.SuggestedAutoName)), "Both chests populated and named");
+        foreach (var kv in before)
+            AssertEqual(kv.Value, after[kv.Key], $"Conservation for type {kv.Key.Type}");
+    }
+
+    static void TestGlobalRebalanceExpansionAndOverflow()
+    {
+        var chests = new List<RoomChestInput<MockItem>>();
+        for (int i = 0; i < 16; i++)
+            chests.Add(MakeRoomChest(i, 10 + (i % 8) * 3, 10 + (i / 8) * 4, ChestRole.AutoManaged));
+
+        // Put 45 unique non-stackable Blocks (overflows 40/40 chest!), 2 Weapons, 2 Potions into chest 0 and 1.
+        for (int i = 0; i < 40; i++)
+            PutChestItem(chests[0], i, Make(1000 + i, stack: 1, maxStack: 1, createTile: 2, tileSolid: true, name: $"Block {i}"));
+        for (int i = 0; i < 5; i++)
+            PutChestItem(chests[1], i, Make(1040 + i, stack: 1, maxStack: 1, createTile: 2, tileSolid: true, name: $"Block {40 + i}"));
+        PutChestItem(chests[1], 5, Make(2000, stack: 1, maxStack: 1, damage: 25, melee: true, name: "Sword"));
+        PutChestItem(chests[1], 6, Make(2001, stack: 1, maxStack: 1, damage: 30, ranged: true, name: "Bow"));
+        PutChestItem(chests[1], 7, Make(3000, stack: 5, maxStack: 99, potion: true, healLife: 100, name: "Healing Potion"));
+        PutChestItem(chests[1], 8, Make(3001, stack: 3, maxStack: 99, potion: true, healMana: 100, name: "Mana Potion"));
+
+        var plan = SortEngine.PlanGlobalRoomRebalance(chests, Array.Empty<BackpackItemInput<MockItem>>(), SortOptions.Default, portuguese: true);
+        AssertEqual(16, plan.Chests.Count, "All 16 chests accounted for");
+
+        // Canonical spatial order: Weapons (0), Potions (1), Blocks (2: 40/40), Blocks 2 (3: 5/40), rest empty (4..15).
+        AssertEqual("Armas", plan.Chests[0].SuggestedAutoName, "Chest 0 Weapons");
+        AssertEqual(2, plan.Chests[0].ItemsCount, "Chest 0 has 2 weapons");
+        AssertEqual("Poções", plan.Chests[1].SuggestedAutoName, "Chest 1 Potions");
+        AssertEqual(2, plan.Chests[1].ItemsCount, "Chest 1 has 2 potions");
+        AssertEqual("Blocos", plan.Chests[2].SuggestedAutoName, "Chest 2 Blocks primary");
+        AssertEqual(40, plan.Chests[2].ItemsCount, "Chest 2 full 40/40");
+        AssertEqual("Blocos 2", plan.Chests[3].SuggestedAutoName, "Chest 3 Blocks overflow");
+        AssertEqual(5, plan.Chests[3].ItemsCount, "Chest 3 has 5 overflow blocks");
+        for (int i = 4; i < 16; i++)
+        {
+            AssertEqual(0, plan.Chests[i].ItemsCount, $"Spare chest {i} empty");
+            AssertEqual("", plan.Chests[i].SuggestedAutoName, $"Spare chest {i} unnamed");
+        }
+
+        // Verify idempotence: feed plan output back into PlanGlobalRoomRebalance.
+        var secondInputs = new List<RoomChestInput<MockItem>>();
+        for (int i = 0; i < plan.Chests.Count; i++)
+        {
+            var src = chests.First(c => c.ChestIndex == plan.Chests[i].ChestIndex);
+            var next = MakeRoomChest(src.ChestIndex, src.X, src.Y, ChestRole.AutoManaged, plan.Chests[i].SuggestedAutoName ?? "");
+            for (int s = 0; s < 40; s++)
+            {
+                var slot = plan.Chests[i].Slots[s];
+                if (!slot.IsEmpty)
+                {
+                    var origFacts = chests.SelectMany(c => c.Slots).First(x => !x.IsEmpty && x.Facts.Type == slot.Type).Facts;
+                    PutChestItem(next, s, origFacts);
+                }
+            }
+            secondInputs.Add(next);
+        }
+
+        var secondPlan = SortEngine.PlanGlobalRoomRebalance(secondInputs, Array.Empty<BackpackItemInput<MockItem>>(), SortOptions.Default, portuguese: true);
+        Assert(!secondPlan.Changed, "Second rebalance pass must be idempotent (Changed=false)");
+    }
+
+    static void TestGlobalRebalanceRespectsManualProtectedTaggedIgnoredAndFavorites()
+    {
+        var ignored = MakeRoomChest(0, 10, 10, ChestRole.Ignored, "Segredo #ignore");
+        PutChestItem(ignored, 0, Make(99, stack: 1, maxStack: 1, createTile: 2, tileSolid: true, name: "Dirt"));
+
+        var protectedChest = MakeRoomChest(1, 13, 10, ChestRole.ManualProtected, "Meus Tesouros");
+        PutChestItem(protectedChest, 0, Make(98, stack: 1, maxStack: 1, createTile: 2, tileSolid: true, name: "Stone"));
+
+        var tagged = MakeRoomChest(2, 16, 10, ChestRole.ManualTagged, "Poções", capacity: 2);
+        PutChestItem(tagged, 0, Make(10, stack: 1, maxStack: 1, createTile: 2, tileSolid: true, name: "Misplaced Block"));
+
+        var auto = MakeRoomChest(3, 19, 10, ChestRole.AutoManaged, "", capacity: 2);
+        // Pin a favorite item in slot 1 inside the auto chest.
+        PutChestItem(auto, 1, Make(555, stack: 1, maxStack: 1, favorited: true, material: true, name: "Pinned Gel"), locked: true);
+
+        // Backpack has 1 potion (fits in tagged) + 2 swords (only 1 auto slot left -> 1 stays in backpack!).
+        var backpack = new List<BackpackItemInput<MockItem>>
+        {
+            new(10, new MockItem { Type = 20 }, Make(20, stack: 4, maxStack: 99, potion: true, healLife: 50, name: "Healing Potion"), 4),
+            new(11, new MockItem { Type = 30 }, Make(30, stack: 1, maxStack: 1, damage: 20, melee: true, name: "Sword A"), 1),
+            new(12, new MockItem { Type = 31 }, Make(31, stack: 1, maxStack: 1, damage: 15, melee: true, name: "Sword B"), 1),
+        };
+
+        // Case A: Auto chest has 1 free slot (slot 0) and 1 pinned favorite (slot 1).
+        // Misplaced block from ManualTagged "Poções" is cleaned out into auto[0] (priority over backpack),
+        // Potion goes into "Poções"[0], favorite stays pinned in auto[1], and BOTH swords stay safely in backpack!
+        var plan = SortEngine.PlanGlobalRoomRebalance(new[] { ignored, protectedChest, tagged, auto }, backpack, SortOptions.Default, portuguese: true);
+        Assert(!plan.Chests.Any(c => c.ChestIndex == 0 || c.ChestIndex == 1), "Ignored and ManualProtected chests skipped completely");
+
+        var taggedPlan = plan.Chests.First(c => c.ChestIndex == 2);
+        AssertEqual(20, taggedPlan.Slots[0].Type, "Potion moved into ManualTagged Poções chest");
+        Assert(taggedPlan.Slots[1].IsEmpty, "Misplaced block cleaned out of Poções into available auto chest");
+        AssertEqual<string?>(null, taggedPlan.SuggestedAutoName, "ManualTagged chest never auto-renamed");
+
+        var autoPlan = plan.Chests.First(c => c.ChestIndex == 3);
+        AssertEqual(10, autoPlan.Slots[0].Type, "Misplaced chest block took priority over backpack items in auto[0]");
+        AssertEqual(555, autoPlan.Slots[1].Type, "Favorited item pinned in exact chest and slot 1");
+        Assert(autoPlan.Slots[1].Locked, "Favorited slot marked Locked");
+        Assert(plan.BlockedByFullChests, "Full room warns BlockedByFullChests");
+        AssertEqual(2, plan.BackpackOutcomes.Count(o => o.RemainingStack > 0), "Overflow backpack swords stayed protected in backpack");
+
+        // Case B: Auto chest has 0 free slots (capacity 1, completely occupied by favorite).
+        // Misplaced block must safely return to its origin ManualTagged chest instead of bouncing to backpack.
+        var taggedB = MakeRoomChest(2, 16, 10, ChestRole.ManualTagged, "Poções", capacity: 2);
+        PutChestItem(taggedB, 0, Make(10, stack: 1, maxStack: 1, createTile: 2, tileSolid: true, name: "Misplaced Block"));
+        var fullAutoB = MakeRoomChest(3, 19, 10, ChestRole.AutoManaged, "", capacity: 1);
+        PutChestItem(fullAutoB, 0, Make(555, stack: 1, maxStack: 1, favorited: true, material: true, name: "Pinned Gel"), locked: true);
+
+        var planB = SortEngine.PlanGlobalRoomRebalance(new[] { taggedB, fullAutoB }, backpack, SortOptions.Default, portuguese: true);
+        var taggedPlanB = planB.Chests.First(c => c.ChestIndex == 2);
+        AssertEqual(20, taggedPlanB.Slots[0].Type, "Case B: Potion enters Poções[0]");
+        AssertEqual(10, taggedPlanB.Slots[1].Type, "Case B: Misplaced block safely returned to origin chest instead of backpack");
+        Assert(planB.BlockedByFullChests, "Case B: Full room warns BlockedByFullChests");
+        AssertEqual(2, planB.BackpackOutcomes.Count(o => o.RemainingStack > 0), "Case B: Overflow backpack swords stayed in backpack");
+    }
+
+    static void TestItemSearchAndDirection()
+    {
+        var chests = new List<ItemSearchChestInput>
+        {
+            new()
+            {
+                ChestIndex = 0,
+                X = 30,
+                Y = 20,
+                Name = "Minérios",
+                Items = new List<(string, int)> { ("Minério de Ferro", 20), ("Minério de Ferro", 15), ("Barra de Ouro", 5) }
+            },
+            new()
+            {
+                ChestIndex = 1,
+                X = 12,
+                Y = 14,
+                Name = "Armas",
+                Items = new List<(string, int)> { ("Espada de Ferro", 1) }
+            },
+            new()
+            {
+                ChestIndex = 2,
+                X = 100,
+                Y = 100,
+                Name = "Longe",
+                Items = new List<(string, int)> { ("Minério de Cobre", 10) }
+            }
+        };
+
+        var matches = SortEngine.SearchChests("ferro", playerTileX: 10, playerTileY: 20, chests, portuguese: true);
+        AssertEqual(2, matches.Count, "Two chests match 'ferro'");
+        AssertEqual(1, matches[0].ChestIndex, "Closer chest sorted first");
+        AssertEqual(1, matches[0].TotalQuantity, "Sword quantity 1");
+        AssertEqual(35, matches[1].TotalQuantity, "Iron ore stacks summed (20+15)");
+        Assert(!matches[0].DirectionText.Contains('↗') && !matches[1].DirectionText.Contains('→'), "No Unicode arrows in direction text");
+        Assert(matches[0].DirectionText.Contains("acima", StringComparison.Ordinal), "Cardinal PT-BR direction 'acima'");
+        Assert(matches[1].DirectionText.Contains("direita", StringComparison.Ordinal), "Cardinal PT-BR direction 'direita'");
+
+        // Accent-insensitive search.
+        var accentMatches = SortEngine.SearchChests("minerio", playerTileX: 10, playerTileY: 20, chests, portuguese: true);
+        AssertEqual(2, accentMatches.Count, "Accent-insensitive match for 'minerio'");
+    }
+
+    static void TestCraftingExtendedBandDedup()
+    {
+        float pPosX = 1600f, pPosY = 1600f;
+        float pCtrX = 1610f, pCtrY = 1621f;
+
+        // Chest at 10 tiles away (160px) -> inside vanilla 600px circle -> MUST be excluded!
+        Assert(!CraftingRangeHelper.IsInExtendedCraftingBand(pPosX, pPosY, pCtrX, pCtrY, 110, 100, 60),
+            "Chest at 10 tiles must be excluded (vanilla handles it)");
+
+        // Chest at exactly 37 tiles away (592px) -> inside vanilla 600px circle -> MUST be excluded!
+        Assert(!CraftingRangeHelper.IsInExtendedCraftingBand(pPosX, pPosY, pCtrX, pCtrY, 136, 100, 60),
+            "Chest at 37 tiles must be excluded (zero double-count)");
+
+        // Chest at 45 tiles away (720px) -> inside (600px .. 960px] -> MUST be included!
+        Assert(CraftingRangeHelper.IsInExtendedCraftingBand(pPosX, pPosY, pCtrX, pCtrY, 145, 100, 60),
+            "Chest at 45 tiles must be included in extended band (radius 60)");
+
+        // Chest at 70 tiles away (1120px) -> outside radius 60 (960px) -> MUST be excluded!
+        Assert(!CraftingRangeHelper.IsInExtendedCraftingBand(pPosX, pPosY, pCtrX, pCtrY, 170, 100, 60),
+            "Chest at 70 tiles must be excluded when radius is 60");
+
+        // Radius 37 or lower -> disabled!
+        Assert(!CraftingRangeHelper.IsInExtendedCraftingBand(pPosX, pPosY, pCtrX, pCtrY, 145, 100, 37),
+            "Extended band inactive when maxRadiusTiles <= 37");
     }
 }

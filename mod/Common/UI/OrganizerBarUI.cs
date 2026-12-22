@@ -13,17 +13,18 @@ using Terraria.UI;
 namespace AutoChestOrganizerMod.Common.UI;
 
 /// <summary>
-/// Compact organizer extension docked to Terraria Mobile's native Tools / Quick Stack menu.
+/// Compact 3-button organizer extension docked to Terraria Mobile's native Tools / Quick Stack menu.
 /// </summary>
 public class OrganizerBarState : UIState
 {
     public const float PanelWidth = 186f;
-    public const float PanelHeight = 92f;
+    public const float PanelHeight = 90f;
     const float SidePadding = 6f;
-    const float ButtonWidth = 84f;
-    const float ButtonHeight = 27f;
+    const float FullButtonWidth = 174f;
+    const float HalfButtonWidth = 84f;
+    const float PrimaryButtonHeight = 27f;
+    const float SecondaryButtonHeight = 26f;
     const float ButtonGapX = 6f;
-    const float ButtonGapY = 4f;
     const float HideButtonWidth = 58f;
     const float HideButtonHeight = 20f;
 
@@ -62,15 +63,32 @@ public class OrganizerBarState : UIState
         btnHide.Top.Set(4f, 0f);
         panel.Append(btnHide);
 
-        float col1X = SidePadding;
-        float col2X = SidePadding + ButtonWidth + ButtonGapX;
-        float row1Y = 30f;
-        float row2Y = row1Y + ButtonHeight + ButtonGapY;
+        var btnRoom = new BarActionButton(
+            AutoChestSystem.UIText("BtnRoom"),
+            FullButtonWidth,
+            PrimaryButtonHeight,
+            new Color(138, 100, 38, 240),
+            () => AutoChestSystem.Instance?.RunRoomAction(Main.LocalPlayer, forceConsolidate: false),
+            textScale: 0.76f);
+        btnRoom.Left.Set(SidePadding, 0f);
+        btnRoom.Top.Set(28f, 0f);
+        panel.Append(btnRoom);
+
+        var btnDeposit = new BarActionButton(
+            AutoChestSystem.UIText("BtnDeposit"),
+            HalfButtonWidth,
+            SecondaryButtonHeight,
+            new Color(44, 118, 148, 235),
+            () => AutoChestSystem.Instance?.RunDepositAction(Main.LocalPlayer, silent: false),
+            textScale: 0.72f);
+        btnDeposit.Left.Set(SidePadding, 0f);
+        btnDeposit.Top.Set(59f, 0f);
+        panel.Append(btnDeposit);
 
         var btnOrganize = new BarActionButton(
             AutoChestSystem.UIText("BtnOrganize"),
-            ButtonWidth,
-            ButtonHeight,
+            HalfButtonWidth,
+            SecondaryButtonHeight,
             new Color(52, 92, 168, 235),
             () =>
             {
@@ -81,42 +99,9 @@ public class OrganizerBarState : UIState
                     AutoChestSystem.Instance?.RunInventoryAction(p);
             },
             textScale: 0.72f);
-        btnOrganize.Left.Set(col1X, 0f);
-        btnOrganize.Top.Set(row1Y, 0f);
+        btnOrganize.Left.Set(SidePadding + HalfButtonWidth + ButtonGapX, 0f);
+        btnOrganize.Top.Set(59f, 0f);
         panel.Append(btnOrganize);
-
-        var btnDeposit = new BarActionButton(
-            AutoChestSystem.UIText("BtnDeposit"),
-            ButtonWidth,
-            ButtonHeight,
-            new Color(44, 118, 148, 235),
-            () => AutoChestSystem.Instance?.RunDepositAction(Main.LocalPlayer, silent: false),
-            textScale: 0.72f);
-        btnDeposit.Left.Set(col2X, 0f);
-        btnDeposit.Top.Set(row1Y, 0f);
-        panel.Append(btnDeposit);
-
-        var btnRoom = new BarActionButton(
-            AutoChestSystem.UIText("BtnRoom"),
-            ButtonWidth,
-            ButtonHeight,
-            new Color(122, 92, 42, 235),
-            () => AutoChestSystem.Instance?.RunRoomAction(Main.LocalPlayer, forceConsolidate: false),
-            textScale: 0.72f);
-        btnRoom.Left.Set(col1X, 0f);
-        btnRoom.Top.Set(row2Y, 0f);
-        panel.Append(btnRoom);
-
-        var btnName = new BarActionButton(
-            AutoChestSystem.UIText("BtnName"),
-            ButtonWidth,
-            ButtonHeight,
-            new Color(66, 114, 72, 235),
-            () => AutoChestSystem.Instance?.RunNameNearbyAction(Main.LocalPlayer, force: false),
-            textScale: 0.72f);
-        btnName.Left.Set(col2X, 0f);
-        btnName.Top.Set(row2Y, 0f);
-        panel.Append(btnName);
     }
 
     public void SyncAnchor(Rectangle toolsRegion)

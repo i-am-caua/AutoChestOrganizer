@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
 using AutoChestOrganizerMod.Common.Configs;
 using AutoChestOrganizerMod.Common.Core;
 using AutoChestOrganizerMod.Common.UI;
@@ -10,6 +13,7 @@ using Terraria.Audio;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
 using Terraria.UI;
 
 namespace AutoChestOrganizerMod.Common.Systems;
@@ -22,6 +26,15 @@ public class AutoChestSystem : ModSystem
     public static ModTouchButton DepositButton = null!;
     public static ModTouchButton SortInventoryButton = null!;
 
+    sealed class ChestHighlight
+    {
+        public int X;
+        public int Y;
+        public string Label = "";
+        public uint ExpireTick;
+        public bool RefreshShown;
+    }
+
     UserInterface? barUI;
     OrganizerBarState? barState;
     GameInterfaceLayer? barLayer;
@@ -32,6 +45,30 @@ public class AutoChestSystem : ModSystem
     uint lastToolsOpenTick;
     uint touchHoldUntilTick;
     bool wasExtensionVisible;
+
+    // Runtime-reflection Quick Stack hook (avoids compile-time dependency on device-only TerrariaHooks.dll).
+    EventInfo? quickStackHookEvent;
+    Delegate? quickStackHookDelegate;
+    bool inQuickStackHook;
+
+    // Extended crafting station reach cache.
+    bool inAdjTilesHook;
+    bool hadExtendedStationState;
+    bool pendingRecipeRefresh;
+    int lastStationTileX = int.MinValue;
+    int lastStationTileY = int.MinValue;
+    int lastStationRadius = -1;
+    uint lastStationScanTick;
+    int lastStationSignature;
+    bool[] seenStationTiles = new bool[1024];
+    readonly List<int> cachedStationTiles = new();
+    bool cachedWater;
+    bool cachedHoney;
+    bool cachedLava;
+    bool cachedAlchemyTable;
+
+    // Search highlights in world (~5 seconds).
+    readonly List<ChestHighlight> activeHighlights = new();
 
     static AutoChestConfig Config => AutoChestConfig.Instance ?? new AutoChestConfig();
 
@@ -64,6 +101,8 @@ public class AutoChestSystem : ModSystem
         SortInventoryButton.OnPress = player => RunInventoryAction(player);
 
         On_GUIBuilderAccToggles.Draw += OnBuilderToolsDraw;
+        On_Player.AdjTiles += OnPlayerAdjTiles;
+        InstallNativeQuickStackHook();
     }
 
     public override void PostSetupContent()
@@ -77,6 +116,12 @@ public class AutoChestSystem : ModSystem
     public override void Unload()
     {
         On_GUIBuilderAccToggles.Draw -= OnBuilderToolsDraw;
+        On_Player.AdjTiles -= OnPlayerAdjTiles;
+        UninstallNativeQuickStackHook();
+        ChestOrganizerService.Registry.Clear();
+        ChestOrganizerService.ClearCaches();
+        activeHighlights.Clear();
+        ResetStationCache();
         toolsOpen = false;
         lastToolsRegionValid = false;
         touchHoldUntilTick = 0;
@@ -89,6 +134,490 @@ public class AutoChestSystem : ModSystem
         DepositButton = null!;
         SortInventoryButton = null!;
         Instance = null!;
+    }
+
+    public override void ClearWorld()
+    {
+        ChestOrganizerService.Registry.Clear();
+        activeHighlights.Clear();
+        ResetStationCache();
+    }
+
+    public override void SaveWorldData(TagCompound tag)
+    {
+        try
+        {
+            if (!Main.chest.IsNull)
+            {
+                var existingCoords = new HashSet<(int X, int Y)>();
+                int limit = Math.Min(Main.maxChests, Main.chest.Length);
+                for (int i = 0; i < limit; i++)
+                {
+                    Chest c = Main.chest[i];
+                    if (!c.IsNull)
+                        existingCoords.Add((c.x, c.y));
+                }
+                ChestOrganizerService.Registry.PruneMissing(existingCoords);
+            }
+
+            var entries = ChestOrganizerService.Registry.ExportEntries();
+            if (entries.Count == 0)
+                return;
+
+            var list = new List<TagCompound>(entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var (x, y, name) = entries[i];
+                list.Add(new TagCompound
+                {
+                    ["x"] = x,
+                    ["y"] = y,
+                    ["name"] = name
+                });
+            }
+            tag["autoChests"] = list;
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"SaveWorldData failed: {ex}");
+        }
+    }
+
+    public override void LoadWorldData(TagCompound tag)
+    {
+        try
+        {
+            if (!tag.ContainsKey("autoChests"))
+            {
+                ChestOrganizerService.Registry.Clear();
+                return;
+            }
+
+            var entries = new List<(int X, int Y, string Name)>();
+            foreach (TagCompound entry in tag.GetList<TagCompound>("autoChests"))
+            {
+                string name = entry.GetString("name");
+                if (!string.IsNullOrWhiteSpace(name))
+                    entries.Add((entry.GetInt("x"), entry.GetInt("y"), name));
+            }
+            ChestOrganizerService.Registry.ImportEntries(entries);
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"LoadWorldData failed: {ex}");
+            ChestOrganizerService.Registry.Clear();
+        }
+    }
+
+    void InstallNativeQuickStackHook()
+    {
+        try
+        {
+            string[] candidateTypes = { "Terraria.On_Player", "Terraria.GameContent.On_QuickStacking" };
+            string[] candidateEvents = { "QuickStackAllChests", "QuickStackToNearbyChests", "QuickStack" };
+
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                foreach (string typeName in candidateTypes)
+                {
+                    Type? hookType = asm.GetType(typeName, throwOnError: false);
+                    if (hookType == null)
+                        continue;
+
+                    foreach (string eventName in candidateEvents)
+                    {
+                        EventInfo? evt = hookType.GetEvent(eventName, BindingFlags.Public | BindingFlags.Static);
+                        if (evt == null || evt.EventHandlerType == null)
+                            continue;
+
+                        Delegate? handler = BuildQuickStackInterceptDelegate(evt.EventHandlerType);
+                        if (handler == null)
+                            continue;
+
+                        evt.AddEventHandler(null, handler);
+                        quickStackHookEvent = evt;
+                        quickStackHookDelegate = handler;
+                        Mod.Logger.Info($"Hooked native Quick Stack via {typeName}.{eventName}");
+                        return;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Warn($"Native Quick Stack hook unavailable: {ex.Message}");
+        }
+    }
+
+    Delegate? BuildQuickStackInterceptDelegate(Type handlerType)
+    {
+        MethodInfo? invoke = handlerType.GetMethod("Invoke");
+        if (invoke == null || invoke.ReturnType != typeof(void))
+            return null;
+
+        ParameterInfo[] parms = invoke.GetParameters();
+        if (parms.Length < 1 || !typeof(Delegate).IsAssignableFrom(parms[0].ParameterType))
+            return null;
+
+        MethodInfo? interceptMethod = typeof(AutoChestSystem).GetMethod(
+            nameof(TryInterceptNativeQuickStack),
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        if (interceptMethod == null)
+            return null;
+
+        try
+        {
+            var paramExprs = new ParameterExpression[parms.Length];
+            for (int i = 0; i < parms.Length; i++)
+                paramExprs[i] = Expression.Parameter(parms[i].ParameterType, parms[i].Name ?? $"p{i}");
+
+            var origArgs = new Expression[parms.Length - 1];
+            for (int i = 1; i < parms.Length; i++)
+                origArgs[i - 1] = paramExprs[i];
+
+            Expression callIntercept = Expression.Call(Expression.Constant(this), interceptMethod);
+            Expression callOrig = Expression.Invoke(paramExprs[0], origArgs);
+            Expression body = Expression.IfThen(Expression.Not(callIntercept), callOrig);
+
+            return Expression.Lambda(handlerType, body, paramExprs).Compile();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    void UninstallNativeQuickStackHook()
+    {
+        try
+        {
+            if (quickStackHookEvent != null && quickStackHookDelegate != null)
+                quickStackHookEvent.RemoveEventHandler(null, quickStackHookDelegate);
+        }
+        catch
+        {
+            // Ignore unload detach failures cleanly.
+        }
+        finally
+        {
+            quickStackHookEvent = null;
+            quickStackHookDelegate = null;
+            inQuickStackHook = false;
+        }
+    }
+
+    bool TryInterceptNativeQuickStack()
+    {
+        if (Main.gameMenu || !Config.EnhanceNativeQuickStack || ChestOrganizerService.IsMultiplayerClient || ChestOrganizerService.IsMouseHoldingItem() || inQuickStackHook)
+            return false;
+
+        Player player = Main.LocalPlayer;
+        if (player.IsNull || !player.active || player.dead)
+            return false;
+
+        if (ChestOrganizerService.FindNearbyChests(player, Config.NearbyChestRadius).Count == 0)
+            return false;
+
+        inQuickStackHook = true;
+        try
+        {
+            RunRoomAction(player, forceConsolidate: false, bypassCooldown: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"Native Quick Stack intercept failed: {ex}");
+            return false;
+        }
+        finally
+        {
+            inQuickStackHook = false;
+        }
+    }
+
+    void ResetStationCache()
+    {
+        inAdjTilesHook = false;
+        hadExtendedStationState = false;
+        pendingRecipeRefresh = false;
+        lastStationTileX = int.MinValue;
+        lastStationTileY = int.MinValue;
+        lastStationRadius = -1;
+        lastStationScanTick = 0;
+        lastStationSignature = 0;
+        cachedStationTiles.Clear();
+        cachedWater = false;
+        cachedHoney = false;
+        cachedLava = false;
+        cachedAlchemyTable = false;
+    }
+
+    public bool ConsumePendingRecipeRefresh()
+    {
+        if (!pendingRecipeRefresh)
+            return false;
+        pendingRecipeRefresh = false;
+        return true;
+    }
+
+    void OnPlayerAdjTiles(On_Player.orig_AdjTiles orig, Player player)
+    {
+        orig(player);
+
+        if (inAdjTilesHook || Main.gameMenu || Main.dedServ || player.IsNull || player.whoAmI != Main.myPlayer)
+            return;
+
+        AutoChestConfig cfg = Config;
+        if (!cfg.ExtendCraftingStationRange)
+        {
+            if (hadExtendedStationState)
+            {
+                ResetStationCache();
+                pendingRecipeRefresh = true;
+            }
+            return;
+        }
+
+        inAdjTilesHook = true;
+        try
+        {
+            int px = Math.Clamp((int)(player.Center.X / 16f), 1, Math.Max(1, Main.maxTilesX - 2));
+            int py = Math.Clamp((int)(player.Center.Y / 16f), 1, Math.Max(1, Main.maxTilesY - 2));
+            int radius = Math.Clamp(cfg.CraftingStationRadius, 8, 50);
+            uint now = Main.GameUpdateCount;
+
+            bool moved = px != lastStationTileX || py != lastStationTileY;
+            bool needScan = radius != lastStationRadius ||
+                            lastStationTileX == int.MinValue ||
+                            (moved && now - lastStationScanTick >= 4) ||
+                            (now - lastStationScanTick >= 20);
+
+            if (needScan)
+            {
+                ScanNearbyStations(px, py, radius, player.adjTile.Length);
+                lastStationTileX = px;
+                lastStationTileY = py;
+                lastStationRadius = radius;
+                lastStationScanTick = now;
+            }
+
+            hadExtendedStationState = true;
+            var adj = player.adjTile;
+            for (int i = 0; i < cachedStationTiles.Count; i++)
+            {
+                int t = cachedStationTiles[i];
+                if ((uint)t < (uint)adj.Length)
+                    adj[t] = true;
+            }
+
+            player.adjWater |= cachedWater;
+            player.adjHoney |= cachedHoney;
+            player.adjLava |= cachedLava;
+            player.alchemyTable |= cachedAlchemyTable;
+
+            int sig = ComputeStationSignature(player);
+            if (sig != lastStationSignature)
+            {
+                lastStationSignature = sig;
+                pendingRecipeRefresh = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"Extended crafting station scan failed: {ex}");
+        }
+        finally
+        {
+            inAdjTilesHook = false;
+        }
+    }
+
+    void ScanNearbyStations(int px, int py, int radius, int adjLength)
+    {
+        int tableSize = Math.Max(adjLength, 1024);
+        if (seenStationTiles.Length < tableSize)
+            seenStationTiles = new bool[tableSize];
+        else
+            Array.Clear(seenStationTiles, 0, seenStationTiles.Length);
+
+        cachedStationTiles.Clear();
+        cachedWater = false;
+        cachedHoney = false;
+        cachedLava = false;
+        cachedAlchemyTable = false;
+
+        int minX = Math.Max(1, px - radius);
+        int maxX = Math.Min(Main.maxTilesX - 2, px + radius);
+        int minY = Math.Max(1, py - radius);
+        int maxY = Math.Min(Main.maxTilesY - 2, py + radius);
+
+        bool[] honeySet = TileID.Sets.CountsAsHoneyForCrafting;
+        bool[] lavaSet = TileID.Sets.CountsAsLavaForCrafting;
+
+        for (int x = minX; x <= maxX; x++)
+        {
+            for (int y = minY; y <= maxY; y++)
+            {
+                Tile tile = Main.tile[x, y];
+                if (tile.HasTile)
+                {
+                    int t = tile.TileType;
+                    if ((uint)t < (uint)seenStationTiles.Length && !seenStationTiles[t])
+                    {
+                        seenStationTiles[t] = true;
+                        cachedStationTiles.Add(t);
+                    }
+                }
+
+                if (tile.LiquidAmount > 200)
+                {
+                    if (tile.lava())
+                        cachedLava = true;
+                    else if (tile.honey())
+                        cachedHoney = true;
+                    else if (!tile.shimmer())
+                        cachedWater = true;
+                }
+            }
+        }
+
+        // Apply vanilla crafting station equivalences and modded ModTile.AdjTiles.
+        int baseCount = cachedStationTiles.Count;
+        for (int i = 0; i < baseCount; i++)
+        {
+            int t = cachedStationTiles[i];
+            switch (t)
+            {
+                case 77: // Hellforge -> Furnace
+                    AddCachedStation(17);
+                    break;
+                case 133: // AdamantiteForge -> Hellforge & Furnace
+                    AddCachedStation(77);
+                    AddCachedStation(17);
+                    break;
+                case 134: // MythrilAnvil -> Anvil
+                    AddCachedStation(16);
+                    break;
+                case 302: // GlassKiln -> Furnace
+                    AddCachedStation(17);
+                    break;
+                case 355: // AlchemyTable -> Bottles & alchemy bonus
+                    AddCachedStation(13);
+                    cachedAlchemyTable = true;
+                    break;
+                case 469: // Tables2 -> Tables
+                case 487: // PicnicTable -> Tables
+                    AddCachedStation(14);
+                    break;
+                case 172: // Sinks -> Water
+                    cachedWater = true;
+                    break;
+            }
+
+            if (t < honeySet.Length && honeySet[t])
+                cachedHoney = true;
+            if (t < lavaSet.Length && lavaSet[t])
+                cachedLava = true;
+
+            try
+            {
+                ModTile? modTile = TileLoader.GetTile(t);
+                if (modTile != null)
+                {
+                    int[] extras = modTile.AdjTiles;
+                    for (int e = 0; e < extras.Length; e++)
+                        AddCachedStation(extras[e]);
+                }
+            }
+            catch
+            {
+                // Ignore modded tile adjacency lookup failures cleanly.
+            }
+        }
+    }
+
+    void AddCachedStation(int tileType)
+    {
+        if ((uint)tileType >= (uint)seenStationTiles.Length || seenStationTiles[tileType])
+            return;
+        seenStationTiles[tileType] = true;
+        cachedStationTiles.Add(tileType);
+    }
+
+    static int ComputeStationSignature(Player player)
+    {
+        unchecked
+        {
+            int hash = 17;
+            hash = hash * 31 + (player.adjWater ? 1 : 0);
+            hash = hash * 31 + (player.adjHoney ? 1 : 0);
+            hash = hash * 31 + (player.adjLava ? 1 : 0);
+            hash = hash * 31 + (player.alchemyTable ? 1 : 0);
+
+            var adj = player.adjTile;
+            for (int i = 0; i < adj.Length; i++)
+            {
+                if (adj[i])
+                    hash = hash * 31 + i;
+            }
+            return hash;
+        }
+    }
+
+    public override void PostUpdateEverything()
+    {
+        if (Main.gameMenu || activeHighlights.Count == 0)
+            return;
+
+        uint now = Main.GameUpdateCount;
+        bool emitDust = now % 4 == 0;
+
+        for (int i = activeHighlights.Count - 1; i >= 0; i--)
+        {
+            ChestHighlight h = activeHighlights[i];
+            if (now >= h.ExpireTick)
+            {
+                activeHighlights.RemoveAt(i);
+                continue;
+            }
+
+            if (emitDust)
+            {
+                try
+                {
+                    Vector2 pos = new Vector2(h.X * 16f, h.Y * 16f);
+                    Dust.NewDust(pos, 32, 32, DustID.Enchanted_Gold, 0f, -1.2f, 0, default, 1.25f);
+                    Dust.NewDust(pos, 32, 32, DustID.Enchanted_Gold, 0f, -0.8f, 0, default, 1.0f);
+                }
+                catch
+                {
+                    // Ignore cosmetic dust errors cleanly.
+                }
+            }
+
+            if (!h.RefreshShown && h.ExpireTick - now <= 150)
+            {
+                h.RefreshShown = true;
+                EmitHighlightText(h.X, h.Y, h.Label);
+            }
+        }
+    }
+
+    static void EmitHighlightText(int tileX, int tileY, string label)
+    {
+        try
+        {
+            CombatText.NewText(
+                new Rectangle(tileX * 16, tileY * 16 - 12, 32, 16),
+                new Color(255, 235, 90),
+                label,
+                true,
+                false);
+        }
+        catch
+        {
+            // Ignore cosmetic CombatText errors cleanly.
+        }
     }
 
     void OnBuilderToolsDraw(On_GUIBuilderAccToggles.orig_Draw orig, GUIBuilderAccToggles self)
@@ -360,9 +889,9 @@ public class AutoChestSystem : ModSystem
         }
     }
 
-    public void RunRoomAction(Player player, bool forceConsolidate)
+    public void RunRoomAction(Player player, bool forceConsolidate, bool bypassCooldown = false)
     {
-        if (!CheckCooldown()) return;
+        if (!bypassCooldown && !CheckCooldown()) return;
         AutoChestConfig cfg = Config;
         try
         {
@@ -427,6 +956,8 @@ public class AutoChestSystem : ModSystem
                 if (stacksConsolidated > 0) parts.Add(Text("PartConsolidated", stacksConsolidated));
                 if (chestsNamed > 0) parts.Add(Text("PartNamed", chestsNamed));
                 Notify(cfg, Text("RoomSummary", string.Join(", ", parts)), new Color(130, 240, 170));
+                if (blockedByFullChests)
+                    Notify(cfg, Text("ChestsFull"), new Color(255, 210, 120));
             }
             else
             {
@@ -485,6 +1016,59 @@ public class AutoChestSystem : ModSystem
         }
     }
 
+    public void RunSearchAction(Player player, string query)
+    {
+        AutoChestConfig cfg = Config;
+        try
+        {
+            List<ItemSearchMatch> matches = ChestOrganizerService.SearchNearbyChests(player, cfg, query);
+            if (matches.Count == 0)
+            {
+                PlayCue(cfg, SoundID.MenuTick);
+                Notify(cfg, Text("SearchNone", query), new Color(255, 210, 120));
+                return;
+            }
+
+            PlayCue(cfg, SoundID.Grab);
+            Notify(cfg, Text("SearchFoundHeader", matches.Count, query), new Color(255, 232, 120));
+
+            int chatLimit = Math.Min(matches.Count, 8);
+            for (int i = 0; i < chatLimit; i++)
+            {
+                ItemSearchMatch m = matches[i];
+                string chestLabel = string.IsNullOrWhiteSpace(m.ChestName) ? Text("SearchUnnamedChest") : m.ChestName;
+                string itemsStr = string.Join(", ", m.MatchedItems.Take(3).Select(x => $"{x.ItemName} x{x.TotalStack}"));
+                Main.NewText($" - {chestLabel} ({m.DirectionText}): {itemsStr}", 220, 240, 255);
+            }
+
+            if (matches.Count > chatLimit)
+                Notify(cfg, Text("SearchMore", matches.Count - chatLimit), new Color(180, 205, 235));
+
+            activeHighlights.Clear();
+            uint expireTick = Main.GameUpdateCount + 300;
+            int highlightLimit = Math.Min(matches.Count, 12);
+            for (int i = 0; i < highlightLimit; i++)
+            {
+                ItemSearchMatch m = matches[i];
+                string label = $"x{m.TotalQuantity}";
+                activeHighlights.Add(new ChestHighlight
+                {
+                    X = m.X,
+                    Y = m.Y,
+                    Label = label,
+                    ExpireTick = expireTick,
+                    RefreshShown = false
+                });
+                EmitHighlightText(m.X, m.Y, label);
+            }
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"SearchNearbyChests failed: {ex}");
+            Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+        }
+    }
+
     public static void PlayCue(AutoChestConfig cfg, int soundId)
     {
         if (!cfg.PlaySounds) return;
@@ -524,6 +1108,8 @@ public class AutoChestPlayer : ModPlayer
     uint pendingPickupSortTick;
     int lastBackpackSignature;
     bool signatureInitialized;
+    int lastExtendedCraftSignature;
+    uint lastExtendedCraftCheckTick;
 
     public override void OnEnterWorld()
     {
@@ -532,6 +1118,22 @@ public class AutoChestPlayer : ModPlayer
         pendingPickupSortTick = 0;
         lastBackpackSignature = ChestOrganizerService.ComputeBackpackSignature(Player);
         signatureInitialized = true;
+        lastExtendedCraftSignature = 0;
+        lastExtendedCraftCheckTick = 0;
+    }
+
+    public override IEnumerable<Item> AddMaterialsForCrafting(out ItemConsumedCallback itemConsumedCallback)
+    {
+        AutoChestConfig? cfg = AutoChestConfig.Instance;
+        if (cfg == null)
+        {
+            itemConsumedCallback = null!;
+            return Array.Empty<Item>();
+        }
+
+        IEnumerable<Item> items = ChestOrganizerService.CollectExtendedCraftingMaterials(Player, cfg, out ItemConsumedCallback? callback);
+        itemConsumedCallback = callback!;
+        return items;
     }
 
     public override void PostUpdate()
@@ -570,6 +1172,34 @@ public class AutoChestPlayer : ModPlayer
             return;
 
         uint now = Main.GameUpdateCount;
+
+        // Refresh crafting recipes when station reach or extended chest set changes while inventory is open.
+        if (Main.playerInventory)
+        {
+            bool refresh = AutoChestSystem.Instance?.ConsumePendingRecipeRefresh() == true;
+            if (cfg.ExtendCraftingChestRange && now - lastExtendedCraftCheckTick >= 15)
+            {
+                lastExtendedCraftCheckTick = now;
+                int sig = ChestOrganizerService.ComputeExtendedCraftingChestSignature(Player, cfg);
+                if (sig != lastExtendedCraftSignature)
+                {
+                    lastExtendedCraftSignature = sig;
+                    refresh = true;
+                }
+            }
+
+            if (refresh)
+            {
+                try
+                {
+                    Recipe.FindRecipes(false);
+                }
+                catch
+                {
+                    // Ignore recipe refresh failures cleanly.
+                }
+            }
+        }
 
         // Debounced auto-sort backpack after picking up items (only while inventory is closed).
         if (cfg.AutoSortInventoryOnPickup && !Main.playerInventory && !ChestOrganizerService.IsMouseHoldingItem())

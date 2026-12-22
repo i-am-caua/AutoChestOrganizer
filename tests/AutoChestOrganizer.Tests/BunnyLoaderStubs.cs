@@ -163,11 +163,18 @@ namespace Terraria.ID
         public const int MenuTick = 12;
     }
 
+    public static class DustID
+    {
+        public const short Enchanted_Gold = 57;
+    }
+
     public static class TileID
     {
         public static class Sets
         {
             public static bool[] Ore { get; set; } = Array.Empty<bool>();
+            public static bool[] CountsAsHoneyForCrafting { get; set; } = Array.Empty<bool>();
+            public static bool[] CountsAsLavaForCrafting { get; set; } = Array.Empty<bool>();
         }
     }
 
@@ -180,6 +187,16 @@ namespace Terraria.ID
             {
                 sample = default;
                 return false;
+            }
+        }
+
+        public static class CreativeHelper
+        {
+            public enum ItemGroup { EverythingElse = 11000 }
+            public static ItemGroup GetItemGroup(Terraria.Item item, out int orderInGroup)
+            {
+                orderInGroup = 0;
+                return ItemGroup.EverythingElse;
             }
         }
     }
@@ -431,12 +448,57 @@ namespace Terraria
         public bool dead => false;
         public int chest => -1;
         public bool mouseInterface { get => false; set { } }
+        public Vector2 position => default;
         public Vector2 Center => default;
         public GameArray<Item> inventory => default;
         public InventoryStorage bank => default;
         public InventoryStorage bank2 => default;
         public InventoryStorage bank3 => default;
         public InventoryStorage bank4 => default;
+        public bool[] adjTile => Array.Empty<bool>();
+        public bool adjWater { get => false; set { } }
+        public bool adjHoney { get => false; set { } }
+        public bool adjLava { get => false; set { } }
+        public bool alchemyTable { get => false; set { } }
+    }
+
+    public readonly struct Tile
+    {
+        public bool HasTile => false;
+        public ushort TileType => 0;
+        public byte LiquidAmount => 0;
+        public bool lava() => false;
+        public bool honey() => false;
+        public bool shimmer() => false;
+    }
+
+    public readonly struct Tilemap
+    {
+        public Tile this[int x, int y] => default;
+    }
+
+    public static class Dust
+    {
+        public static int NewDust(Vector2 Position, int Width, int Height, int Type, float SpeedX = 0f, float SpeedY = 0f, int Alpha = 0, Color newColor = default, float Scale = 1f) => 0;
+    }
+
+    public static class CombatText
+    {
+        public static int NewText(Rectangle location, Color color, string text, bool dramatic = false, bool dot = false) => 0;
+    }
+
+    public readonly struct Recipe
+    {
+        public static void FindRecipes(bool canDelayCheck = false) { }
+    }
+
+    public static class On_Player
+    {
+        public delegate void orig_AdjTiles(Player self);
+        public delegate void hook_AdjTiles(orig_AdjTiles orig, Player self);
+#pragma warning disable CS0067
+        public static event hook_AdjTiles? AdjTiles;
+#pragma warning restore CS0067
     }
 
     public static class Main
@@ -446,6 +508,7 @@ namespace Terraria
         public static int maxTilesY = 1200;
         public static int myPlayer = 0;
         public static int netMode = 0;
+        public static bool dedServ = false;
         public static bool gameMenu = false;
         public static bool playerInventory = false;
         public static int screenWidth = 1280;
@@ -457,6 +520,7 @@ namespace Terraria
         public static uint GameUpdateCount = 0;
         public static Item mouseItem = default;
         public static SpriteBatch spriteBatch = default;
+        public static Tilemap tile => default;
         public static Player LocalPlayer => default;
         public static GameArray<Chest> chest => default;
         public static GameArray<bool> tileSolid => default;
@@ -497,12 +561,26 @@ namespace Terraria.ModLoader.Config
     }
 }
 
+namespace Terraria.ModLoader.IO
+{
+    public class TagCompound
+    {
+        readonly Dictionary<string, object> values = new(StringComparer.Ordinal);
+        public object this[string key] { get => values[key]; set => values[key] = value; }
+        public bool ContainsKey(string key) => values.ContainsKey(key);
+        public int GetInt(string key) => (int)values[key];
+        public string GetString(string key) => values[key] as string ?? "";
+        public IList<T> GetList<T>(string key) => (List<T>)values[key];
+    }
+}
+
 namespace Terraria.ModLoader
 {
     using log4net;
     using Microsoft.Xna.Framework;
     using Microsoft.Xna.Framework.Graphics;
     using Terraria;
+    using Terraria.ModLoader.IO;
     using Terraria.UI;
 
     public abstract class Mod
@@ -518,16 +596,36 @@ namespace Terraria.ModLoader
         public virtual void Load() { }
         public virtual void PostSetupContent() { }
         public virtual void Unload() { }
+        public virtual void ClearWorld() { }
+        public virtual void SaveWorldData(TagCompound tag) { }
+        public virtual void LoadWorldData(TagCompound tag) { }
+        public virtual void PostUpdateEverything() { }
         public virtual void UpdateUI(GameTime gameTime) { }
         public virtual void ModifyInterfaceLayers(List<GameInterfaceLayer> layers) { }
     }
 
     public abstract class ModPlayer
     {
+        public delegate void ItemConsumedCallback(Item item, int index);
         public Mod Mod { get; internal set; } = null!;
         public Player Player { get; internal set; } = default;
         public virtual void OnEnterWorld() { }
         public virtual void PostUpdate() { }
+        public virtual IEnumerable<Item> AddMaterialsForCrafting(out ItemConsumedCallback itemConsumedCallback)
+        {
+            itemConsumedCallback = null!;
+            return Array.Empty<Item>();
+        }
+    }
+
+    public abstract class ModTile
+    {
+        public int[] AdjTiles { get; set; } = Array.Empty<int>();
+    }
+
+    public static class TileLoader
+    {
+        public static ModTile? GetTile(int type) => null;
     }
 
     [Flags]

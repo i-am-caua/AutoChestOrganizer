@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.0 — 2026-12-22
+
+- **Reorganização global inteligente da sala (`Sala` / `/org`):** redistribui itens de todos os baús gerenciados e da mochila (slots `10–49`), mescla pilhas compatíveis (respeitando prefixo e `short.MaxValue`), ordena baús fileira por fileira (de cima para baixo, da esquerda para a direita), agrupa por família com poucos baús, dedica **1 baú por categoria** quando há espaço suficiente e abre baú extra (`Blocos 2`, `Blocks 2`, ...) somente ao atingir 40/40 (mantendo baús sobressalentes limpos e vazios).
+- **16 categorias refinadas (+ Moedas):** adicionadas `Pesca`, `Ervas e Sementes` e `Troféus e Banners`; `Munição e Explosivos` agora inclui bombas/dinamite/soluções; `Montarias e Pets` inclui carrinhos/ganchos/pets; `Minérios e Barras` inclui gemas; `Materiais` inclui invocações de chefes/eventos; precisão aprimorada via `ContentSamples.CreativeHelper.GetItemGroup`.
+- **Rastreio salvo no mundo (`SaveWorldData`/`LoadWorldData`):** grava os nomes automáticos por coordenada `(x, y)` no arquivo do mundo sem poluir os nomes visíveis. Nomes manuais com tag viram destino fixo; nomes manuais livres ficam protegidos; `#ignore` / `!trancar` / `#fixo` continuam 100% ignorados.
+- **Favoritos dentro dos baús:** itens favoritados dentro de baús permanecem exatamente no mesmo baú e slot durante a reorganização global. Itens de baús sempre têm prioridade sobre a mochila.
+- **Integração com Quick Stack nativo:** hook opcional e seguro por reflexão (`EnhanceNativeQuickStack`) para o botão nativo de Quick Stack aos Baús Próximos executar a reorganização global inteligente da sala.
+- **Busca de itens (`/org buscar <nome>` / `/org find`):** busca parcial sem acento nos baús próximos, exibe quantidade, baú e direção/distância no chat e destaca os baús encontrados no mapa por ~5 segundos com partículas e texto flutuante.
+- **Alcance estendido de craft (`CraftingReach`):**
+  - **Baús → Craft (`ExtendCraftingChestRange`, padrão `60` blocos, `40–150`):** puxa materiais de baús fechados além do raio nativo de `37,5` blocos do Terraria 1.4.5 via `AddMaterialsForCrafting`, sem contagem duplicada e ignorando `#ignore`.
+  - **Bancadas → Jogador (`ExtendCraftingStationRange`, padrão `25` blocos, `8–50`):** estende o alcance de Fornalha, Bigorna, Mesa de Alquimia, líquidos (água/mel/lava) e estações de mods via `On_Player.AdjTiles` com cache leve para celular.
+- **Extensão compacta com 3 botões (`186 × 90 px`):** removida a duplicidade do botão `Nomear` no painel (mantido em `/org nomear`); agora exibe `Sala` em largura total, `Depositar`, `Organizar` e `Ocultar`.
+
 ## 1.3.0 — 2026-12-22
 
 - **Botão `Sala` guarda a mochila automaticamente:** ao tocar em `Sala` (`/org` ou `/org sala`), o mod agora também guarda todos os itens soltos da mochila (slots `10–49`) nos baús próximos antes de consolidar, ordenar e nomear tudo (configurável em `RoomActionDepositsBackpack`).

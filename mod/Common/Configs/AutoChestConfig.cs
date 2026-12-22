@@ -28,6 +28,9 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(6)]
     public int AutoDepositIntervalSeconds = 6;
 
+    [DefaultValue(true)]
+    public bool EnhanceNativeQuickStack = true;
+
     [Header("AutoNaming")]
     [DefaultValue(true)]
     public bool AutoNameChests = true;
@@ -51,6 +54,9 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(true)]
     public bool ConsolidateAcrossChests = true;
 
+    [DefaultValue(true)]
+    public bool GlobalRoomRebalance = true;
+
     [Header("SmartDeposit")]
     [DefaultValue(true)]
     public bool SmartDepositByChestName = true;
@@ -67,10 +73,27 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(true)]
     public bool RoomActionDepositsBackpack = true;
 
-    [Range(10, 80)]
+    [Range(10, 120)]
     [Increment(5)]
     [DefaultValue(40)]
     public int NearbyChestRadius = 40;
+
+    [Header("CraftingReach")]
+    [DefaultValue(true)]
+    public bool ExtendCraftingChestRange = true;
+
+    [Range(40, 150)]
+    [Increment(5)]
+    [DefaultValue(60)]
+    public int CraftingChestRadius = 60;
+
+    [DefaultValue(true)]
+    public bool ExtendCraftingStationRange = true;
+
+    [Range(8, 50)]
+    [Increment(1)]
+    [DefaultValue(25)]
+    public int CraftingStationRadius = 25;
 
     [Header("Interface")]
     [DefaultValue(true)]

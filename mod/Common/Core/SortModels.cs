@@ -58,15 +58,26 @@ public enum ItemCategory
     Armor = 2,
     Accessories = 3,
     VanityAndDyes = 4,
-    AmmoAndBait = 5,
+    AmmoAndExplosives = 5,
     PotionsAndFood = 6,
     MountsAndPets = 7,
-    OresAndBars = 8,
-    BlocksAndWalls = 9,
-    FurnitureAndDecor = 10,
-    Materials = 11,
-    Coins = 12,
-    Misc = 13
+    Fishing = 8,
+    OresAndBars = 9,
+    HerbsAndSeeds = 10,
+    BlocksAndWalls = 11,
+    FurnitureAndStations = 12,
+    TrophiesAndBanners = 13,
+    Materials = 14,
+    Coins = 15,
+    Misc = 16
+}
+
+public enum ChestRole
+{
+    AutoManaged = 0,
+    ManualTagged = 1,
+    ManualProtected = 2,
+    Ignored = 3
 }
 
 public readonly struct ItemFacts
@@ -115,6 +126,7 @@ public readonly struct ItemFacts
     public bool Magic { get; init; }
     public bool Summon { get; init; }
     public string Name { get; init; }
+    public string CreativeGroup { get; init; }
 
     public bool IsEmpty => Type <= 0 || Stack <= 0;
 }
@@ -270,30 +282,322 @@ public sealed class ChestStackSlot
     public bool NameMatchesCategory { get; init; }
 }
 
+public sealed class RoomChestInput<TItem>
+{
+    public int ChestIndex { get; init; }
+    public int X { get; init; }
+    public int Y { get; init; }
+    public int Capacity { get; init; }
+    public ChestRole Role { get; init; }
+    public string Name { get; init; } = "";
+    public List<ItemCategory> NameCategories { get; init; } = new();
+    public SlotEntry<TItem>[] Slots { get; init; } = Array.Empty<SlotEntry<TItem>>();
+}
+
+public sealed class BackpackItemInput<TItem>
+{
+    public int BackpackSlot { get; init; }
+    public TItem Item { get; init; }
+    public ItemFacts Facts { get; init; }
+    public int Stack { get; init; }
+
+    public BackpackItemInput(int backpackSlot, TItem item, ItemFacts facts, int stack)
+    {
+        BackpackSlot = backpackSlot;
+        Item = item;
+        Facts = facts;
+        Stack = stack;
+    }
+}
+
+public sealed class ChestRebalanceSlot<TItem>
+{
+    public int TargetSlot { get; init; }
+    public TItem? Item { get; init; }
+    public int Stack { get; init; }
+    public bool IsEmpty { get; init; }
+    public bool Locked { get; init; }
+    public bool NeedsClone { get; init; }
+    public bool FromBackpack { get; init; }
+    public int SourceChestIndex { get; init; }
+    public int SourceSlot { get; init; }
+    public int Type { get; init; }
+    public int Prefix { get; init; }
+}
+
+public sealed class ChestRebalancePlan<TItem>
+{
+    public int ChestIndex { get; init; }
+    public ChestRole Role { get; init; }
+    public ChestRebalanceSlot<TItem>[] Slots { get; init; } = Array.Empty<ChestRebalanceSlot<TItem>>();
+    public bool Changed { get; init; }
+    public int ItemsCount { get; init; }
+    public string? SuggestedAutoName { get; init; }
+}
+
+public sealed class BackpackSlotOutcome
+{
+    public int BackpackSlot { get; init; }
+    public int OriginalStack { get; init; }
+    public int RemainingStack { get; set; }
+    public int TargetChestIndex { get; set; } = -1;
+}
+
+public sealed class GlobalRoomRebalancePlan<TItem>
+{
+    public List<ChestRebalancePlan<TItem>> Chests { get; init; } = new();
+    public List<BackpackSlotOutcome> BackpackOutcomes { get; init; } = new();
+    public int ItemsDepositedFromBackpack { get; init; }
+    public int StacksMerged { get; init; }
+    public bool Changed { get; init; }
+    public bool BlockedByFullChests { get; init; }
+}
+
+public sealed class ItemSearchChestInput
+{
+    public int ChestIndex { get; init; }
+    public int X { get; init; }
+    public int Y { get; init; }
+    public string Name { get; init; } = "";
+    public List<(string ItemName, int Stack)> Items { get; init; } = new();
+}
+
+public sealed class ItemSearchMatch
+{
+    public int ChestIndex { get; init; }
+    public int X { get; init; }
+    public int Y { get; init; }
+    public string ChestName { get; init; } = "";
+    public List<(string ItemName, int TotalStack)> MatchedItems { get; init; } = new();
+    public int TotalQuantity { get; init; }
+    public int DistanceTiles { get; init; }
+    public string DirectionText { get; init; } = "";
+}
+
+public static class CraftingRangeHelper
+{
+    public const float VanillaNearbyChestCraftRadiusPx = 600f;
+
+    public static bool IsInExtendedCraftingBand(
+        float playerPosX,
+        float playerPosY,
+        float playerCenterX,
+        float playerCenterY,
+        int chestX,
+        int chestY,
+        int maxRadiusTiles)
+    {
+        if (maxRadiusTiles <= 37)
+            return false;
+
+        float chestCenterX = chestX * 16f + 16f;
+        float chestCenterY = chestY * 16f + 16f;
+
+        float vanillaSq = VanillaNearbyChestCraftRadiusPx * VanillaNearbyChestCraftRadiusPx;
+        float dpX = chestCenterX - playerPosX;
+        float dpY = chestCenterY - playerPosY;
+        float dcX = chestCenterX - playerCenterX;
+        float dcY = chestCenterY - playerCenterY;
+
+        float distFromPosSq = dpX * dpX + dpY * dpY;
+        float distFromCenterSq = dcX * dcX + dcY * dcY;
+
+        // Exclude any chest inside Terraria 1.4.5's native nearby-chest radius to prevent double-counting.
+        if (distFromPosSq <= vanillaSq || distFromCenterSq <= vanillaSq)
+            return false;
+
+        float maxPx = maxRadiusTiles * 16f;
+        return distFromCenterSq <= maxPx * maxPx;
+    }
+}
+
+public sealed class AutoChestRegistry
+{
+    readonly Dictionary<(int X, int Y), string> autoNames = new();
+
+    public int Count => autoNames.Count;
+
+    public void Clear() => autoNames.Clear();
+
+    public void RecordAutoName(int x, int y, string? name)
+    {
+        var key = (x, y);
+        if (string.IsNullOrWhiteSpace(name))
+            autoNames.Remove(key);
+        else
+            autoNames[key] = name.Trim();
+    }
+
+    public void Remove(int x, int y) => autoNames.Remove((x, y));
+
+    public bool IsTrackedAutoNamed(int x, int y, string? currentName)
+    {
+        if (!autoNames.TryGetValue((x, y), out string? saved))
+            return false;
+
+        string current = (currentName ?? "").Trim();
+        return current.Length > 0 && string.Equals(current, saved, StringComparison.Ordinal);
+    }
+
+    public void ReconcileChestName(int x, int y, string? currentName)
+    {
+        var key = (x, y);
+        if (!autoNames.TryGetValue(key, out string? saved))
+            return;
+
+        string current = (currentName ?? "").Trim();
+        if (!string.Equals(current, saved, StringComparison.Ordinal))
+            autoNames.Remove(key);
+    }
+
+    public void PruneMissing(HashSet<(int X, int Y)> existingCoords)
+    {
+        var stale = new List<(int X, int Y)>();
+        foreach (var key in autoNames.Keys)
+        {
+            if (!existingCoords.Contains(key))
+                stale.Add(key);
+        }
+
+        for (int i = 0; i < stale.Count; i++)
+            autoNames.Remove(stale[i]);
+    }
+
+    public List<(int X, int Y, string Name)> ExportEntries()
+    {
+        var result = new List<(int X, int Y, string Name)>(autoNames.Count);
+        foreach (var kv in autoNames)
+            result.Add((kv.Key.X, kv.Key.Y, kv.Value));
+        return result;
+    }
+
+    public void ImportEntries(IEnumerable<(int X, int Y, string Name)> entries)
+    {
+        autoNames.Clear();
+        foreach (var (x, y, name) in entries)
+        {
+            if (!string.IsNullOrWhiteSpace(name))
+                autoNames[(x, y)] = name.Trim();
+        }
+    }
+
+    public ChestRole ClassifyChestRole(int x, int y, string? currentName)
+    {
+        if (ChestNameParser.IsIgnored(currentName))
+            return ChestRole.Ignored;
+
+        ReconcileChestName(x, y, currentName);
+
+        if (string.IsNullOrWhiteSpace(currentName))
+            return ChestRole.AutoManaged;
+
+        if (IsTrackedAutoNamed(x, y, currentName))
+            return ChestRole.AutoManaged;
+
+        if (ChestNamer.IsMixedLabel(currentName))
+            return ChestRole.AutoManaged;
+
+        if (ChestNameParser.ParseCategories(currentName).Count > 0)
+            return ChestRole.ManualTagged;
+
+        return ChestRole.ManualProtected;
+    }
+}
+
 public static class ItemClassifier
 {
+    static readonly HashSet<int> TrophyAndBannerTiles = new()
+    {
+        91,  // Banners
+        105, // Statues
+        240, // Painting3X3 & Trophies
+        241, // Painting4X3
+        242, // Painting6X4
+        245, // Painting2X3
+        246, // Painting3X2
+        337, // AlphabetStatues
+        349, // MushroomStatue
+        378, // BoulderStatue
+        617  // MasterTrophyBase / Relics
+    };
+
+    static readonly HashSet<int> VanillaGemTypes = new()
+    {
+        177, 178, 179, 180, 181, 182, 999
+    };
+
     public static ItemCategory Classify(in ItemFacts f)
     {
         if (f.IsCoin)
             return ItemCategory.Coins;
 
+        if (!string.IsNullOrEmpty(f.CreativeGroup))
+        {
+            switch (f.CreativeGroup)
+            {
+                case "Coin":
+                    return ItemCategory.Coins;
+                case "FishingRods":
+                case "FishingQuestFish":
+                case "Fish":
+                case "Crates":
+                case "FishingBait":
+                    return ItemCategory.Fishing;
+                case "AlchemyPlants":
+                case "AlchemySeeds":
+                    return ItemCategory.HerbsAndSeeds;
+                case "Mount":
+                case "Minecart":
+                case "Hook":
+                case "VanityPet":
+                case "LightPet":
+                    return ItemCategory.MountsAndPets;
+                case "Bombs":
+                case "Ammo":
+                case "Solutions":
+                    return ItemCategory.AmmoAndExplosives;
+                case "Dye":
+                case "HairDye":
+                case "Paint":
+                case "DyeMaterial":
+                    return ItemCategory.VanityAndDyes;
+                case "LifePotions":
+                case "ManaPotions":
+                case "BuffPotion":
+                case "Flask":
+                case "Food":
+                    return ItemCategory.PotionsAndFood;
+                case "BossSpawners":
+                case "BossItem":
+                case "EventItem":
+                    return ItemCategory.Materials;
+                case "CraftingObjects":
+                case "Torches":
+                case "Glowsticks":
+                case "Rope":
+                case "Wiring":
+                    return ItemCategory.FurnitureAndStations;
+            }
+        }
+
+        // Fishing rods and bait before tools/weapons.
+        if (f.FishingPole > 0 || f.Bait > 0)
+            return ItemCategory.Fishing;
+
         // Tools before weapons because pickaxes/axes/hammers also have damage > 0.
-        if (f.Pick > 0 || f.Axe > 0 || f.Hammer > 0 || f.FishingPole > 0)
+        if (f.Pick > 0 || f.Axe > 0 || f.Hammer > 0)
             return ItemCategory.Tools;
 
-        // Ammo & Bait before generic weapons/consumables (arrows/bullets/darts have damage > 0).
-        if ((f.Ammo > 0 && !f.NotAmmo) || f.Bait > 0)
-            return ItemCategory.AmmoAndBait;
+        // Ammo & explosives before generic weapons/consumables.
+        if (f.Ammo > 0 && !f.NotAmmo)
+            return ItemCategory.AmmoAndExplosives;
 
-        // Mounts, hooks, pets and light pets.
+        // Mounts, minecarts, hooks, pets and light pets.
         if (f.MountType > 0)
             return ItemCategory.MountsAndPets;
 
         // Vanity & Dyes before armor so social armor/dyes stay grouped cleanly.
-        if (f.Dye > 0 || f.HairDye > 0 || f.Paint > 0)
-            return ItemCategory.VanityAndDyes;
-
-        if (f.Vanity)
+        if (f.Dye > 0 || f.HairDye > 0 || f.Paint > 0 || f.Vanity)
             return ItemCategory.VanityAndDyes;
 
         // Armor slots (non-vanity, non-accessory).
@@ -311,16 +615,21 @@ public static class ItemClassifier
         if (f.Potion || f.HealLife > 0 || f.HealMana > 0 || (f.Consumable && f.BuffType > 0 && f.CreateTile < 0 && f.CreateWall <= 0))
             return ItemCategory.PotionsAndFood;
 
-        // Ores and Bars (vanilla + modded ores via TileID.Sets.Ore, bars via name/material+tile heuristic).
-        if (f.TileIsOre || LooksLikeBarOrOre(in f))
+        // Trophies, banners, statues, paintings and relics (before general furniture).
+        if (f.CreateTile >= 0 && (TrophyAndBannerTiles.Contains(f.CreateTile) || (f.TileFrameImportant && LooksLikeTrophyOrBanner(in f))))
+            return ItemCategory.TrophiesAndBanners;
+
+        // Ores, bars and gems (before general furniture/blocks because bars have TileFrameImportant).
+        if (f.TileIsOre || f.CreateTile == 239 || f.CreateTile == 178 || VanillaGemTypes.Contains(f.Type) || LooksLikeBarOrOreOrGem(in f))
             return ItemCategory.OresAndBars;
 
-        // Furniture & decor (frame-important tiles, wiring/mechanisms).
-        if (f.TileFrameImportant && f.CreateTile >= 0)
-            return ItemCategory.FurnitureAndDecor;
+        // Herbs and seeds (before general tiles/blocks, without misclassifying Dirt Block on tile 2).
+        if (f.CreateTile == 82 || f.CreateTile == 20 || (f.CreateTile >= 0 && LooksLikeSeedOrHerb(in f)))
+            return ItemCategory.HerbsAndSeeds;
 
-        if (f.Mech)
-            return ItemCategory.FurnitureAndDecor;
+        // Furniture & crafting stations (frame-important tiles, wiring/mechanisms).
+        if ((f.TileFrameImportant && f.CreateTile >= 0) || f.Mech)
+            return ItemCategory.FurnitureAndStations;
 
         // Solid/platform blocks & walls.
         if (f.CreateWall > 0 || (f.CreateTile >= 0 && (f.TileSolid || f.TileSolidTop)))
@@ -328,7 +637,7 @@ public static class ItemClassifier
 
         // Remaining placeable non-solid non-frame-important tiles (ropes, torches, etc.).
         if (f.CreateTile >= 0)
-            return ItemCategory.FurnitureAndDecor;
+            return ItemCategory.FurnitureAndStations;
 
         // Crafting materials.
         if (f.Material)
@@ -337,27 +646,55 @@ public static class ItemClassifier
         return ItemCategory.Misc;
     }
 
-    static bool LooksLikeBarOrOre(in ItemFacts f)
+    static bool LooksLikeTrophyOrBanner(in ItemFacts f)
     {
         if (string.IsNullOrWhiteSpace(f.Name))
             return false;
 
         string normalized = ChestNameParser.Normalize(f.Name);
+        return normalized.Contains("banner", StringComparison.Ordinal) ||
+               normalized.Contains("estandarte", StringComparison.Ordinal) ||
+               normalized.Contains("trophy", StringComparison.Ordinal) ||
+               normalized.Contains("trofeu", StringComparison.Ordinal) ||
+               normalized.Contains("relic", StringComparison.Ordinal) ||
+               normalized.Contains("reliquia", StringComparison.Ordinal) ||
+               normalized.Contains("statue", StringComparison.Ordinal) ||
+               normalized.Contains("estatua", StringComparison.Ordinal) ||
+               normalized.Contains("painting", StringComparison.Ordinal) ||
+               normalized.Contains("quadro", StringComparison.Ordinal);
+    }
+
+    static bool LooksLikeBarOrOreOrGem(in ItemFacts f)
+    {
+        if (string.IsNullOrWhiteSpace(f.Name))
+            return false;
+
         if (!f.Material && f.CreateTile < 0)
             return false;
 
-        // Matches English ("Iron Bar", "Gold Ore") and Portuguese ("Barra de Ferro", "Minério de Ouro").
-        if (normalized.EndsWith(" bar", StringComparison.Ordinal) ||
-            normalized.EndsWith(" ingot", StringComparison.Ordinal) ||
-            normalized.EndsWith(" ore", StringComparison.Ordinal) ||
-            normalized.StartsWith("barra de ", StringComparison.Ordinal) ||
-            normalized.StartsWith("lingote de ", StringComparison.Ordinal) ||
-            normalized.StartsWith("minerio de ", StringComparison.Ordinal))
-        {
-            return true;
-        }
+        string normalized = ChestNameParser.Normalize(f.Name);
+        return normalized.EndsWith(" bar", StringComparison.Ordinal) ||
+               normalized.EndsWith(" ingot", StringComparison.Ordinal) ||
+               normalized.EndsWith(" ore", StringComparison.Ordinal) ||
+               normalized.StartsWith("barra de ", StringComparison.Ordinal) ||
+               normalized.StartsWith("lingote de ", StringComparison.Ordinal) ||
+               normalized.StartsWith("minerio de ", StringComparison.Ordinal) ||
+               normalized.EndsWith(" gem", StringComparison.Ordinal) ||
+               normalized.StartsWith("gema ", StringComparison.Ordinal);
+    }
 
-        return false;
+    static bool LooksLikeSeedOrHerb(in ItemFacts f)
+    {
+        if (string.IsNullOrWhiteSpace(f.Name))
+            return false;
+
+        string normalized = ChestNameParser.Normalize(f.Name);
+        return normalized.Contains("seed", StringComparison.Ordinal) ||
+               normalized.Contains("semente", StringComparison.Ordinal) ||
+               normalized.Contains("acorn", StringComparison.Ordinal) ||
+               normalized.Contains("bolota", StringComparison.Ordinal) ||
+               normalized.Contains("herb", StringComparison.Ordinal) ||
+               normalized.Contains("erva", StringComparison.Ordinal);
     }
 
     public static StorageFamily GetStorageFamily(ItemCategory category) => category switch
@@ -366,14 +703,17 @@ public static class ItemClassifier
         ItemCategory.Tools or
         ItemCategory.Armor or
         ItemCategory.Accessories or
-        ItemCategory.AmmoAndBait or
+        ItemCategory.AmmoAndExplosives or
         ItemCategory.MountsAndPets or
         ItemCategory.VanityAndDyes => StorageFamily.CombatAndGear,
-        ItemCategory.PotionsAndFood => StorageFamily.Consumables,
+        ItemCategory.PotionsAndFood or
+        ItemCategory.HerbsAndSeeds or
+        ItemCategory.Fishing => StorageFamily.Consumables,
         ItemCategory.OresAndBars or
         ItemCategory.Materials => StorageFamily.MiningAndCrafting,
         ItemCategory.BlocksAndWalls or
-        ItemCategory.FurnitureAndDecor => StorageFamily.BuildingAndDecor,
+        ItemCategory.FurnitureAndStations or
+        ItemCategory.TrophiesAndBanners => StorageFamily.BuildingAndDecor,
         _ => StorageFamily.Misc
     };
 
@@ -401,9 +741,7 @@ public static class ItemClassifier
         if (primary != 0)
             return descending ? -primary : primary;
 
-        // Deterministic tie-breakers so sorting is stable and idempotent.
-        int tie = CompareTieBreakers(in a, in b);
-        return tie;
+        return CompareTieBreakers(in a, in b);
     }
 
     static int CompareCategory(in ItemFacts a, in ItemFacts b)
@@ -461,17 +799,20 @@ public static class ChestNameParser
     static readonly (ItemCategory Category, string[] Keywords)[] CategoryKeywords =
     {
         (ItemCategory.Weapons, new[] { "weapon", "weapons", "arma", "armas", "sword", "swords", "espada", "espadas", "bow", "bows", "arco", "arcos", "gun", "guns", "magia", "magic", "summon", "invocacao", "combate", "combat" }),
-        (ItemCategory.Tools, new[] { "tool", "tools", "ferramenta", "ferramentas", "pickaxe", "picareta", "picaretas", "axe", "machado", "hammer", "martelo", "fishing", "pesca" }),
+        (ItemCategory.Tools, new[] { "tool", "tools", "ferramenta", "ferramentas", "pickaxe", "picareta", "picaretas", "axe", "machado", "hammer", "martelo" }),
         (ItemCategory.Armor, new[] { "armor", "armors", "armour", "armadura", "armaduras", "helmet", "capacete", "equipamento", "equip" }),
         (ItemCategory.Accessories, new[] { "accessory", "accessories", "acessorio", "acessorios", "trinket", "trinkets", "amuleto", "amuletos", "asas", "wings", "bots", "boots", "botas" }),
         (ItemCategory.VanityAndDyes, new[] { "vanity", "vaidade", "dye", "dyes", "tinta", "tintas", "tintura", "tinturas", "roupa", "roupas", "fashion", "moda", "paint", "paints" }),
-        (ItemCategory.AmmoAndBait, new[] { "ammo", "ammunition", "municao", "municoes", "arrow", "arrows", "flecha", "flechas", "bullet", "bullets", "bala", "balas", "bait", "isca", "iscas" }),
+        (ItemCategory.AmmoAndExplosives, new[] { "ammo", "ammunition", "municao", "municoes", "arrow", "arrows", "flecha", "flechas", "bullet", "bullets", "bala", "balas", "bomb", "bombs", "bomba", "bombas", "explosive", "explosives", "explosivo", "explosivos", "dynamite", "dinamite" }),
         (ItemCategory.PotionsAndFood, new[] { "potion", "potions", "pocao", "pocoes", "food", "comida", "comidas", "consumable", "consumiveis", "consumivel", "buff", "buffs", "elixir", "alquimia", "alchemy", "cura", "heal" }),
-        (ItemCategory.MountsAndPets, new[] { "mount", "mounts", "montaria", "montarias", "pet", "pets", "mascote", "mascotes", "hook", "hooks", "gancho", "ganchos" }),
-        (ItemCategory.OresAndBars, new[] { "ore", "ores", "minerio", "minerios", "bar", "bars", "barra", "barras", "ingot", "ingots", "lingote", "lingotes", "metal", "metais", "minerals", "minerais" }),
+        (ItemCategory.MountsAndPets, new[] { "mount", "mounts", "montaria", "montarias", "pet", "pets", "mascote", "mascotes", "hook", "hooks", "gancho", "ganchos", "minecart", "carrinho" }),
+        (ItemCategory.Fishing, new[] { "fishing", "pesca", "pescaria", "fish", "peixe", "peixes", "bait", "isca", "iscas", "crate", "crates", "caixote", "caixotes" }),
+        (ItemCategory.OresAndBars, new[] { "ore", "ores", "minerio", "minerios", "bar", "bars", "barra", "barras", "ingot", "ingots", "lingote", "lingotes", "metal", "metais", "minerals", "minerais", "gem", "gems", "gema", "gemas" }),
+        (ItemCategory.HerbsAndSeeds, new[] { "herb", "herbs", "erva", "ervas", "plant", "plants", "planta", "plantas", "seed", "seeds", "semente", "sementes", "flora", "jardim", "garden" }),
         (ItemCategory.BlocksAndWalls, new[] { "block", "blocks", "bloco", "blocos", "wall", "walls", "parede", "paredes", "stone", "pedra", "wood", "madeira", "dirt", "terra", "build", "construcao", "building" }),
-        (ItemCategory.FurnitureAndDecor, new[] { "furniture", "movel", "moveis", "decor", "decoration", "decoracao", "decoracoes", "statue", "estatua", "estatuas", "banner", "banners", "estandarte", "torch", "tocha", "tochas", "wire", "wiring", "fio", "fios", "lamp", "luz" }),
-        (ItemCategory.Materials, new[] { "material", "materials", "materiais", "craft", "crafting", "drop", "drops", "loot", "soul", "souls", "alma", "almas", "gem", "gems", "gema", "gemas", "herb", "herbs", "erva", "ervas", "plant", "planta", "plantas", "seed", "seeds", "semente", "sementes" }),
+        (ItemCategory.FurnitureAndStations, new[] { "furniture", "movel", "moveis", "decor", "decoration", "decoracao", "decoracoes", "station", "stations", "estacao", "estacoes", "bancada", "bancadas", "torch", "tocha", "tochas", "wire", "wiring", "fio", "fios", "lamp", "luz" }),
+        (ItemCategory.TrophiesAndBanners, new[] { "trophy", "trophies", "trofeu", "trofeus", "banner", "banners", "estandarte", "estandartes", "statue", "statues", "estatua", "estatuas", "painting", "paintings", "quadro", "quadros", "relic", "relics", "reliquia", "reliquias" }),
+        (ItemCategory.Materials, new[] { "material", "materials", "materiais", "craft", "crafting", "drop", "drops", "loot", "soul", "souls", "alma", "almas" }),
         (ItemCategory.Coins, new[] { "coin", "coins", "moeda", "moedas", "gold", "money", "dinheiro", "tesouro", "treasure" }),
         (ItemCategory.Misc, new[] { "misc", "other", "outros", "variados", "diversos", "random", "lixo", "junk", "geral", "general" })
     };
@@ -566,19 +907,75 @@ public static class ChestNameParser
     {
         if (portuguese)
         {
-            return "Armas/Weapons, Ferramentas/Tools, Armadura/Armor, Acessorios/Accessories, Vaidade/Tintas/Vanity, " +
-                   "Municao/Iscas/Ammo, Pocoes/Comida/Potions, Montarias/Pets, Minerios/Barras/Ores, " +
-                   "Blocos/Paredes/Blocks, Moveis/Decoracao/Furniture, Materiais/Drops/Materials, Moedas/Coins, Outros/Misc";
+            return "Armas/Weapons, Ferramentas/Tools, Armaduras/Armor, Acessorios/Accessories, Vaidade/Tintas/Vanity, " +
+                   "Municao/Explosivos/Ammo, Pocoes/Comida/Potions, Montarias/Pets, Pesca/Iscas/Fishing, " +
+                   "Minerios/Barras/Gemas/Ores, Ervas/Sementes/Herbs, Blocos/Paredes/Blocks, " +
+                   "Moveis/Estacoes/Furniture, Trofeus/Banners/Trophies, Materiais/Drops/Materials, Moedas/Coins, Diversos/Misc";
         }
 
-        return "Weapons/Armas, Tools/Ferramentas, Armor/Armadura, Accessories/Acessorios, Vanity/Dyes/Tintas, " +
-               "Ammo/Bait/Municao, Potions/Food/Pocoes, Mounts/Pets, Ores/Bars/Minerios, " +
-               "Blocks/Walls/Blocos, Furniture/Decor/Moveis, Materials/Materiais, Coins/Moedas, Misc/Outros";
+        return "Weapons/Armas, Tools/Ferramentas, Armor/Armaduras, Accessories/Acessorios, Vanity/Dyes/Tintas, " +
+               "Ammo/Explosives/Municao, Potions/Food/Pocoes, Mounts/Pets, Fishing/Bait/Pesca, " +
+               "Ores/Bars/Gems/Minerios, Herbs/Seeds/Ervas, Blocks/Walls/Blocos, " +
+               "Furniture/Stations/Moveis, Trophies/Banners/Trofeus, Materials/Materiais, Coins/Moedas, Misc/Diversos";
     }
 }
 
 public static class SortEngine
 {
+    public static List<T> OrderChestsSpatially<T>(
+        IReadOnlyList<T> chests,
+        Func<T, int> getX,
+        Func<T, int> getY,
+        int rowToleranceTiles = 2)
+    {
+        if (chests.Count <= 1)
+            return new List<T>(chests);
+
+        int tol = Math.Max(0, rowToleranceTiles);
+        var indexed = new List<(T Item, int X, int Y, int Orig)>(chests.Count);
+        for (int i = 0; i < chests.Count; i++)
+        {
+            T item = chests[i];
+            indexed.Add((item, getX(item), getY(item), i));
+        }
+
+        indexed.Sort((a, b) =>
+        {
+            int yc = a.Y.CompareTo(b.Y);
+            if (yc != 0) return yc;
+            int xc = a.X.CompareTo(b.X);
+            if (xc != 0) return xc;
+            return a.Orig.CompareTo(b.Orig);
+        });
+
+        var result = new List<T>(indexed.Count);
+        int rowStart = 0;
+        while (rowStart < indexed.Count)
+        {
+            int rowMinY = indexed[rowStart].Y;
+            int rowEnd = rowStart + 1;
+            while (rowEnd < indexed.Count && indexed[rowEnd].Y - rowMinY <= tol)
+                rowEnd++;
+
+            var row = indexed.GetRange(rowStart, rowEnd - rowStart);
+            row.Sort((a, b) =>
+            {
+                int xc = a.X.CompareTo(b.X);
+                if (xc != 0) return xc;
+                int yc = a.Y.CompareTo(b.Y);
+                if (yc != 0) return yc;
+                return a.Orig.CompareTo(b.Orig);
+            });
+
+            for (int i = 0; i < row.Count; i++)
+                result.Add(row[i].Item);
+
+            rowStart = rowEnd;
+        }
+
+        return result;
+    }
+
     public static SortPlan<TItem> PlanSort<TItem>(
         IReadOnlyList<SlotEntry<TItem>> slots,
         SortOptions options,
@@ -742,7 +1139,6 @@ public static class SortEngine
             }
         }
 
-        // Require at least 60% dominance so mixed junk chests don't attract unrelated items.
         if (bestCount * 100 >= total * 60)
             return bestCat;
 
@@ -812,7 +1208,6 @@ public static class SortEngine
             .ThenBy(kv => (int)kv.Key)
             .ToList();
 
-        // Phase 1: Seed empty untagged chests cleanly by category or storage family.
         if (emptyChests.Count >= unmatchedCats.Count)
         {
             for (int i = 0; i < unmatchedCats.Count; i++)
@@ -859,7 +1254,6 @@ public static class SortEngine
                 }
             }
 
-            // If empty chests remain (fewer families than empty chests), split largest secondary categories.
             int nextEmpty = seedCount;
             if (nextEmpty < emptyChests.Count)
             {
@@ -881,7 +1275,6 @@ public static class SortEngine
             }
         }
 
-        // Phase 2: Assign remaining unmatched categories to the best available eligible chest.
         for (int i = 0; i < unmatchedCats.Count; i++)
         {
             var (cat, demand) = unmatchedCats[i];
@@ -963,8 +1356,7 @@ public static class SortEngine
     {
         if (string.IsNullOrWhiteSpace(name))
             return true;
-        string normalized = ChestNameParser.Normalize(name);
-        return normalized is "misto" or "mixed";
+        return ChestNamer.IsMixedLabel(name);
     }
 
     static bool ChestMatchesStorageFamily(DepositChestSnapshot chest, StorageFamily family)
@@ -1087,7 +1479,6 @@ public static class SortEngine
             if (members.Select(m => m.ChestIndex).Distinct().Count() < 2)
                 continue;
 
-            // Prefer name-matched chests first, then fuller stacks, then lower chest index/slot.
             members.Sort((a, b) =>
             {
                 int nm = (b.NameMatchesCategory ? 1 : 0).CompareTo(a.NameMatchesCategory ? 1 : 0);
@@ -1121,7 +1512,6 @@ public static class SortEngine
 
                 if (target.ChestIndex == source.ChestIndex)
                 {
-                    // Same-chest merging is handled by per-chest PlanSort.
                     right--;
                     continue;
                 }
@@ -1152,6 +1542,1048 @@ public static class SortEngine
 
         return transfers;
     }
+
+    sealed class RebalancePoolStack<TItem>
+    {
+        public TItem Item { get; init; }
+        public ItemFacts Facts { get; init; }
+        public int Stack { get; set; }
+        public bool FromChest { get; init; }
+        public int OriginChestIndex { get; init; }
+        public int OriginSlot { get; init; }
+        public int FallbackOriginChest { get; init; }
+        public bool NeedsClone { get; set; }
+        public ItemCategory Category { get; init; }
+        public int AssignedChestIndex { get; set; } = -1;
+
+        public RebalancePoolStack(
+            TItem item,
+            ItemFacts facts,
+            int stack,
+            bool fromChest,
+            int originChestIndex,
+            int originSlot,
+            int fallbackOriginChest,
+            bool needsClone,
+            ItemCategory category)
+        {
+            Item = item;
+            Facts = facts;
+            Stack = stack;
+            FromChest = fromChest;
+            OriginChestIndex = originChestIndex;
+            OriginSlot = originSlot;
+            FallbackOriginChest = fallbackOriginChest;
+            NeedsClone = needsClone;
+            Category = category;
+        }
+    }
+
+    sealed class RebalanceBpEntry<TItem>
+    {
+        public int BackpackSlot { get; init; }
+        public TItem Item { get; init; }
+        public ItemFacts Facts { get; init; }
+        public int RemainingStack { get; set; }
+        public ItemCategory Category { get; init; }
+        public BackpackSlotOutcome Outcome { get; init; }
+
+        public RebalanceBpEntry(int backpackSlot, TItem item, ItemFacts facts, int stack, ItemCategory category, BackpackSlotOutcome outcome)
+        {
+            BackpackSlot = backpackSlot;
+            Item = item;
+            Facts = facts;
+            RemainingStack = stack;
+            Category = category;
+            Outcome = outcome;
+        }
+    }
+
+    sealed class RebalanceBpCandidate<TItem>
+    {
+        public TItem Item { get; init; }
+        public ItemFacts Facts { get; init; }
+        public int Stack { get; set; }
+        public ItemCategory Category { get; init; }
+        public bool NeedsClone { get; init; }
+        public List<(RebalanceBpEntry<TItem> Entry, int Take)> Sources { get; } = new();
+
+        public RebalanceBpCandidate(TItem item, ItemFacts facts, int stack, ItemCategory category, bool needsClone)
+        {
+            Item = item;
+            Facts = facts;
+            Stack = stack;
+            Category = category;
+            NeedsClone = needsClone;
+        }
+    }
+
+    sealed class RebalanceChestState<TItem>
+    {
+        public RoomChestInput<TItem> Input { get; init; }
+        public Dictionary<int, SlotEntry<TItem>> LockedSlots { get; } = new();
+        public List<RebalancePoolStack<TItem>> Assigned { get; } = new();
+        public int FreeCapacity => Math.Max(0, Input.Capacity - LockedSlots.Count);
+        public int RemainingSlots => Math.Max(0, FreeCapacity - Assigned.Count);
+        public bool IsSingleCategoryOverflow { get; set; }
+        public ItemCategory OverflowCategory { get; set; }
+        public int OverflowPartIndex { get; set; }
+
+        public RebalanceChestState(RoomChestInput<TItem> input)
+        {
+            Input = input;
+        }
+    }
+
+    sealed class CategoryGroup
+    {
+        public HashSet<ItemCategory> Categories { get; } = new();
+        public int StackCount { get; set; }
+
+        public StorageFamily PrimaryFamily =>
+            Categories.Count > 0
+                ? ItemClassifier.GetStorageFamily(Categories.OrderBy(c => (int)c).First())
+                : StorageFamily.Misc;
+
+        public int MinCategoryOrder =>
+            Categories.Count > 0 ? Categories.Min(c => (int)c) : int.MaxValue;
+    }
+
+    public static GlobalRoomRebalancePlan<TItem> PlanGlobalRoomRebalance<TItem>(
+        IReadOnlyList<RoomChestInput<TItem>> chests,
+        IReadOnlyList<BackpackItemInput<TItem>> backpackItems,
+        SortOptions options,
+        bool portuguese,
+        Func<TItem, TItem, bool>? canStack = null)
+    {
+        int cap = options.MaxStackCap > 0 ? options.MaxStackCap : short.MaxValue;
+        var orderedInputs = OrderChestsSpatially(chests, c => c.X, c => c.Y, rowToleranceTiles: 2);
+
+        var manualStates = new List<RebalanceChestState<TItem>>();
+        var autoStates = new List<RebalanceChestState<TItem>>();
+        var stateByChestIndex = new Dictionary<int, RebalanceChestState<TItem>>();
+        var chestPool = new List<RebalancePoolStack<TItem>>();
+
+        for (int i = 0; i < orderedInputs.Count; i++)
+        {
+            RoomChestInput<TItem> input = orderedInputs[i];
+            if (input.Role is ChestRole.Ignored or ChestRole.ManualProtected)
+                continue;
+
+            var state = new RebalanceChestState<TItem>(input);
+            stateByChestIndex[input.ChestIndex] = state;
+
+            for (int s = 0; s < input.Slots.Length && s < input.Capacity; s++)
+            {
+                SlotEntry<TItem> slot = input.Slots[s];
+                if (slot.IsEmpty)
+                    continue;
+
+                if (slot.Locked)
+                {
+                    state.LockedSlots[s] = slot;
+                    continue;
+                }
+
+                ItemFacts facts = slot.Facts;
+                ItemCategory cat = ItemClassifier.Classify(in facts);
+                int fallback = input.Role == ChestRole.ManualTagged && !input.NameCategories.Contains(cat)
+                    ? input.ChestIndex
+                    : -1;
+
+                chestPool.Add(new RebalancePoolStack<TItem>(
+                    slot.Item, facts, slot.Stack,
+                    fromChest: true,
+                    originChestIndex: input.ChestIndex,
+                    originSlot: s,
+                    fallbackOriginChest: fallback,
+                    needsClone: false,
+                    category: cat));
+            }
+
+            if (input.Role == ChestRole.ManualTagged)
+                manualStates.Add(state);
+            else if (input.Role == ChestRole.AutoManaged)
+                autoStates.Add(state);
+        }
+
+        // Split any oversized chest stack (> cap) into safe chunks before merging.
+        chestPool = SplitOversizedChestStacks(chestPool, cap);
+
+        // Prepare backpack entries (non-empty, non-coin, non-favorited).
+        var bpEntries = new List<RebalanceBpEntry<TItem>>(backpackItems.Count);
+        var bpOutcomes = new List<BackpackSlotOutcome>(backpackItems.Count);
+        for (int i = 0; i < backpackItems.Count; i++)
+        {
+            BackpackItemInput<TItem> bp = backpackItems[i];
+            ItemFacts facts = bp.Facts;
+            if (facts.IsEmpty || facts.IsCoin || facts.Favorited || bp.Stack <= 0)
+                continue;
+
+            var outcome = new BackpackSlotOutcome
+            {
+                BackpackSlot = bp.BackpackSlot,
+                OriginalStack = bp.Stack,
+                RemainingStack = bp.Stack,
+                TargetChestIndex = -1
+            };
+            bpOutcomes.Add(outcome);
+            bpEntries.Add(new RebalanceBpEntry<TItem>(
+                bp.BackpackSlot, bp.Item, facts, bp.Stack, ItemClassifier.Classify(in facts), outcome));
+        }
+
+        int stacksMerged = 0;
+        int itemsDeposited = 0;
+        bool blockedByFull = false;
+
+        // Phase 3a: Merge all movable chest stacks among themselves.
+        // Prefer stacks that are already in proper chests (FallbackOriginChest == -1) as merge targets.
+        if (options.MergeStacks && chestPool.Count > 1)
+        {
+            chestPool.Sort((a, b) =>
+            {
+                int fb = (a.FallbackOriginChest >= 0 ? 1 : 0).CompareTo(b.FallbackOriginChest >= 0 ? 1 : 0);
+                if (fb != 0) return fb;
+                int st = b.Stack.CompareTo(a.Stack);
+                if (st != 0) return st;
+                return a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+            });
+
+            for (int i = 0; i < chestPool.Count; i++)
+            {
+                RebalancePoolStack<TItem> dest = chestPool[i];
+                if (dest.Stack <= 0) continue;
+                int limit = Math.Min(dest.Facts.MaxStack, cap);
+                if (limit <= 1 || dest.Stack >= limit) continue;
+
+                for (int j = i + 1; j < chestPool.Count; j++)
+                {
+                    if (dest.Stack >= limit) break;
+                    RebalancePoolStack<TItem> src = chestPool[j];
+                    if (src.Stack <= 0) continue;
+                    if (src.Facts.Type != dest.Facts.Type || src.Facts.Prefix != dest.Facts.Prefix) continue;
+                    if (canStack != null && !canStack(dest.Item, src.Item)) continue;
+
+                    int move = Math.Min(limit - dest.Stack, src.Stack);
+                    if (move <= 0) continue;
+                    dest.Stack += move;
+                    src.Stack -= move;
+                    if (src.Stack == 0)
+                        stacksMerged++;
+                }
+            }
+
+            chestPool.RemoveAll(s => s.Stack <= 0);
+        }
+
+        // Phase 3b: Top up partial chest stacks directly from compatible backpack items (uses 0 extra chest slots).
+        var bpTopUpLinks = new List<(BackpackSlotOutcome Outcome, RebalancePoolStack<TItem> Target)>();
+        if (options.MergeStacks && bpEntries.Count > 0 && chestPool.Count > 0)
+        {
+            for (int i = 0; i < chestPool.Count; i++)
+            {
+                RebalancePoolStack<TItem> dest = chestPool[i];
+                int limit = Math.Min(dest.Facts.MaxStack, cap);
+                if (limit <= 1 || dest.Stack >= limit) continue;
+
+                for (int b = 0; b < bpEntries.Count && dest.Stack < limit; b++)
+                {
+                    RebalanceBpEntry<TItem> bp = bpEntries[b];
+                    if (bp.RemainingStack <= 0) continue;
+                    if (bp.Facts.Type != dest.Facts.Type || bp.Facts.Prefix != dest.Facts.Prefix) continue;
+                    if (canStack != null && !canStack(dest.Item, bp.Item)) continue;
+
+                    int move = Math.Min(limit - dest.Stack, bp.RemainingStack);
+                    if (move <= 0) continue;
+
+                    dest.Stack += move;
+                    bp.RemainingStack -= move;
+                    bp.Outcome.RemainingStack = bp.RemainingStack;
+                    itemsDeposited += move;
+                    if (bp.RemainingStack == 0)
+                        stacksMerged++;
+                    bpTopUpLinks.Add((bp.Outcome, dest));
+                }
+            }
+        }
+
+        // Phase 4a: Reserve chest-origin items for ManualTagged chests matching their category.
+        var remainingChestPool = new List<RebalancePoolStack<TItem>>(chestPool.Count);
+        var chestPoolByCat = chestPool
+            .GroupBy(s => s.Category)
+            .ToDictionary(g => g.Key, g => g.OrderBy(x => x, Comparer<RebalancePoolStack<TItem>>.Create((a, b) =>
+            {
+                int pref = (a.FallbackOriginChest >= 0 ? 1 : 0).CompareTo(b.FallbackOriginChest >= 0 ? 1 : 0);
+                if (pref != 0) return pref;
+                ItemFacts fa = a.Facts;
+                ItemFacts fb = b.Facts;
+                int cmp = ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+                if (cmp != 0) return cmp;
+                return a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+            })).ToList());
+
+        var usedChestStacks = new HashSet<RebalancePoolStack<TItem>>();
+        for (int m = 0; m < manualStates.Count; m++)
+        {
+            RebalanceChestState<TItem> mState = manualStates[m];
+            foreach (ItemCategory cat in mState.Input.NameCategories)
+            {
+                if (!chestPoolByCat.TryGetValue(cat, out var catList))
+                    continue;
+
+                for (int i = 0; i < catList.Count && mState.RemainingSlots > 0; i++)
+                {
+                    RebalancePoolStack<TItem> stack = catList[i];
+                    if (usedChestStacks.Contains(stack))
+                        continue;
+
+                    mState.Assigned.Add(stack);
+                    stack.AssignedChestIndex = mState.Input.ChestIndex;
+                    usedChestStacks.Add(stack);
+                }
+            }
+        }
+
+        for (int i = 0; i < chestPool.Count; i++)
+        {
+            if (!usedChestStacks.Contains(chestPool[i]))
+                remainingChestPool.Add(chestPool[i]);
+        }
+
+        // Ensure chest-origin items NEVER get kicked to backpack if AutoManaged chests lack space:
+        // pull back any FallbackOriginChest items whose origin ManualTagged chest still has free space.
+        int totalAutoFree = 0;
+        for (int i = 0; i < autoStates.Count; i++)
+            totalAutoFree += autoStates[i].RemainingSlots;
+
+        if (remainingChestPool.Count > totalAutoFree)
+        {
+            for (int i = remainingChestPool.Count - 1; i >= 0 && remainingChestPool.Count > totalAutoFree; i--)
+            {
+                RebalancePoolStack<TItem> stack = remainingChestPool[i];
+                if (stack.FallbackOriginChest >= 0 &&
+                    stateByChestIndex.TryGetValue(stack.FallbackOriginChest, out var originState) &&
+                    originState.RemainingSlots > 0)
+                {
+                    originState.Assigned.Add(stack);
+                    stack.AssignedChestIndex = originState.Input.ChestIndex;
+                    remainingChestPool.RemoveAt(i);
+                }
+            }
+        }
+
+        int autoFreeAfterChestItems = Math.Max(0, totalAutoFree - remainingChestPool.Count);
+
+        // Phase 3c: Build candidate stacks from remaining backpack items, then accept only what truly fits.
+        var existingChestCategories = new HashSet<ItemCategory>();
+        for (int i = 0; i < chestPool.Count; i++)
+            existingChestCategories.Add(chestPool[i].Category);
+
+        var bpCandidates = BuildBackpackCandidates(bpEntries, options.MergeStacks, cap, canStack);
+        var bpCatDemand = bpCandidates
+            .GroupBy(c => c.Category)
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        bpCandidates.Sort((a, b) =>
+        {
+            int hasExisting = (existingChestCategories.Contains(b.Category) ? 1 : 0).CompareTo(existingChestCategories.Contains(a.Category) ? 1 : 0);
+            if (hasExisting != 0) return hasExisting;
+            int demand = bpCatDemand[b.Category].CompareTo(bpCatDemand[a.Category]);
+            if (demand != 0) return demand;
+            ItemFacts fa = a.Facts;
+            ItemFacts fb = b.Facts;
+            return ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+        });
+
+        var acceptedBpForAuto = new List<RebalancePoolStack<TItem>>();
+        var acceptedBpLinks = new List<(BackpackSlotOutcome Outcome, RebalancePoolStack<TItem> Target)>();
+
+        for (int i = 0; i < bpCandidates.Count; i++)
+        {
+            RebalanceBpCandidate<TItem> cand = bpCandidates[i];
+            RebalanceChestState<TItem>? manualTarget = null;
+            for (int m = 0; m < manualStates.Count; m++)
+            {
+                if (manualStates[m].Input.NameCategories.Contains(cand.Category) && manualStates[m].RemainingSlots > 0)
+                {
+                    manualTarget = manualStates[m];
+                    break;
+                }
+            }
+
+            if (manualTarget == null && autoFreeAfterChestItems <= 0)
+            {
+                blockedByFull = true;
+                continue;
+            }
+
+            var poolStack = new RebalancePoolStack<TItem>(
+                cand.Item, cand.Facts, cand.Stack,
+                fromChest: false,
+                originChestIndex: -1,
+                originSlot: cand.Sources[0].Entry.BackpackSlot,
+                fallbackOriginChest: -1,
+                needsClone: cand.NeedsClone || cand.Sources.Count > 1,
+                category: cand.Category);
+
+            for (int s = 0; s < cand.Sources.Count; s++)
+            {
+                var (entry, take) = cand.Sources[s];
+                entry.RemainingStack -= take;
+                entry.Outcome.RemainingStack = entry.RemainingStack;
+                itemsDeposited += take;
+                acceptedBpLinks.Add((entry.Outcome, poolStack));
+            }
+            if (cand.Sources.Count > 1)
+                stacksMerged += cand.Sources.Count - 1;
+
+            if (manualTarget != null)
+            {
+                manualTarget.Assigned.Add(poolStack);
+                poolStack.AssignedChestIndex = manualTarget.Input.ChestIndex;
+            }
+            else
+            {
+                autoFreeAfterChestItems--;
+                acceptedBpForAuto.Add(poolStack);
+            }
+        }
+
+        // Phase 5: Assign remaining chest-origin + accepted backpack items across AutoManaged chests.
+        var autoPool = new List<RebalancePoolStack<TItem>>(remainingChestPool.Count + acceptedBpForAuto.Count);
+        autoPool.AddRange(remainingChestPool);
+        autoPool.AddRange(acceptedBpForAuto);
+
+        if (autoStates.Count > 0 && autoPool.Count > 0)
+        {
+            AssignPoolToAutoChests(autoPool, autoStates, options);
+        }
+
+        // Link backpack outcome TargetChestIndex for transfer visualization.
+        for (int i = 0; i < bpTopUpLinks.Count; i++)
+        {
+            var (outcome, target) = bpTopUpLinks[i];
+            if (outcome.TargetChestIndex < 0 && target.AssignedChestIndex >= 0)
+                outcome.TargetChestIndex = target.AssignedChestIndex;
+        }
+        for (int i = 0; i < acceptedBpLinks.Count; i++)
+        {
+            var (outcome, target) = acceptedBpLinks[i];
+            if (outcome.TargetChestIndex < 0 && target.AssignedChestIndex >= 0)
+                outcome.TargetChestIndex = target.AssignedChestIndex;
+        }
+
+        // Phase 6 & 7: Build final per-chest plans, sort around locked favorites, suggest names, compute Changed.
+        var chestPlans = new List<ChestRebalancePlan<TItem>>(manualStates.Count + autoStates.Count);
+        bool anyChanged = itemsDeposited > 0;
+
+        for (int i = 0; i < orderedInputs.Count; i++)
+        {
+            RoomChestInput<TItem> input = orderedInputs[i];
+            if (!stateByChestIndex.TryGetValue(input.ChestIndex, out var state))
+                continue;
+
+            ChestRebalancePlan<TItem> plan = BuildChestRebalancePlan(state, options, portuguese);
+            if (plan.Changed)
+                anyChanged = true;
+            chestPlans.Add(plan);
+        }
+
+        return new GlobalRoomRebalancePlan<TItem>
+        {
+            Chests = chestPlans,
+            BackpackOutcomes = bpOutcomes,
+            ItemsDepositedFromBackpack = itemsDeposited,
+            StacksMerged = stacksMerged,
+            Changed = anyChanged,
+            BlockedByFullChests = blockedByFull
+        };
+    }
+
+    static List<RebalancePoolStack<TItem>> SplitOversizedChestStacks<TItem>(List<RebalancePoolStack<TItem>> pool, int cap)
+    {
+        var result = new List<RebalancePoolStack<TItem>>(pool.Count);
+        for (int i = 0; i < pool.Count; i++)
+        {
+            RebalancePoolStack<TItem> s = pool[i];
+            if (s.Stack <= cap)
+            {
+                result.Add(s);
+                continue;
+            }
+
+            int remaining = s.Stack;
+            bool first = true;
+            while (remaining > 0)
+            {
+                int take = Math.Min(cap, remaining);
+                result.Add(new RebalancePoolStack<TItem>(
+                    s.Item, s.Facts, take,
+                    s.FromChest, s.OriginChestIndex, s.OriginSlot, s.FallbackOriginChest,
+                    needsClone: !first,
+                    category: s.Category));
+                remaining -= take;
+                first = false;
+            }
+        }
+        return result;
+    }
+
+    static List<RebalanceBpCandidate<TItem>> BuildBackpackCandidates<TItem>(
+        List<RebalanceBpEntry<TItem>> bpEntries,
+        bool mergeStacks,
+        int cap,
+        Func<TItem, TItem, bool>? canStack)
+    {
+        var candidates = new List<RebalanceBpCandidate<TItem>>();
+        for (int i = 0; i < bpEntries.Count; i++)
+        {
+            RebalanceBpEntry<TItem> entry = bpEntries[i];
+            int remaining = entry.RemainingStack;
+            if (remaining <= 0) continue;
+
+            int limit = Math.Min(entry.Facts.MaxStack, cap);
+            bool firstChunk = true;
+
+            while (remaining > 0)
+            {
+                if (mergeStacks && limit > 1)
+                {
+                    bool mergedIntoExisting = false;
+                    for (int c = 0; c < candidates.Count && remaining > 0; c++)
+                    {
+                        RebalanceBpCandidate<TItem> existing = candidates[c];
+                        if (existing.Stack >= limit) continue;
+                        if (existing.Facts.Type != entry.Facts.Type || existing.Facts.Prefix != entry.Facts.Prefix) continue;
+                        if (canStack != null && !canStack(existing.Item, entry.Item)) continue;
+
+                        int take = Math.Min(limit - existing.Stack, remaining);
+                        if (take <= 0) continue;
+
+                        existing.Stack += take;
+                        existing.Sources.Add((entry, take));
+                        remaining -= take;
+                        mergedIntoExisting = true;
+                    }
+                    if (remaining <= 0 && mergedIntoExisting)
+                        break;
+                }
+
+                int chunkSize = limit > 0 ? Math.Min(limit, remaining) : remaining;
+                var cand = new RebalanceBpCandidate<TItem>(entry.Item, entry.Facts, chunkSize, entry.Category, needsClone: !firstChunk);
+                cand.Sources.Add((entry, chunkSize));
+                candidates.Add(cand);
+                remaining -= chunkSize;
+                firstChunk = false;
+            }
+        }
+        return candidates;
+    }
+
+    static void AssignPoolToAutoChests<TItem>(
+        List<RebalancePoolStack<TItem>> pool,
+        List<RebalanceChestState<TItem>> autoStates,
+        SortOptions options)
+    {
+        var stacksByCat = new Dictionary<ItemCategory, List<RebalancePoolStack<TItem>>>();
+        for (int i = 0; i < pool.Count; i++)
+        {
+            RebalancePoolStack<TItem> s = pool[i];
+            if (!stacksByCat.TryGetValue(s.Category, out var list))
+            {
+                list = new List<RebalancePoolStack<TItem>>();
+                stacksByCat[s.Category] = list;
+            }
+            list.Add(s);
+        }
+
+        foreach (var kv in stacksByCat)
+        {
+            kv.Value.Sort((a, b) =>
+            {
+                ItemFacts fa = a.Facts;
+                ItemFacts fb = b.Facts;
+                int cmp = ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+                if (cmp != 0) return cmp;
+                return a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+            });
+        }
+
+        int nChests = autoStates.Count;
+        var activeCats = stacksByCat.Keys.OrderBy(c => (int)c).ToList();
+        List<CategoryGroup> groups;
+
+        if (nChests >= activeCats.Count)
+        {
+            // One chest per category, opening overflow chests only when the previous one hits capacity.
+            groups = new List<CategoryGroup>(activeCats.Count);
+            for (int i = 0; i < activeCats.Count; i++)
+            {
+                var g = new CategoryGroup();
+                g.Categories.Add(activeCats[i]);
+                g.StackCount = stacksByCat[activeCats[i]].Count;
+                groups.Add(g);
+            }
+        }
+        else
+        {
+            // Cluster into storage families when N < activeCategories.
+            groups = activeCats
+                .GroupBy(c => ItemClassifier.GetStorageFamily(c))
+                .OrderBy(g => (int)g.Key)
+                .Select(g =>
+                {
+                    var cg = new CategoryGroup();
+                    foreach (ItemCategory cat in g)
+                    {
+                        cg.Categories.Add(cat);
+                        cg.StackCount += stacksByCat[cat].Count;
+                    }
+                    return cg;
+                })
+                .ToList();
+
+            while (groups.Count > nChests)
+                MergeSmallestPair(groups);
+
+            while (groups.Count < nChests)
+            {
+                if (!TrySplitLargestGroup(groups, stacksByCat))
+                    break;
+            }
+        }
+
+        groups.Sort((a, b) => a.MinCategoryOrder.CompareTo(b.MinCategoryOrder));
+
+        // Attempt contiguous allocation; if capacity cannot fit cleanly, merge smallest compatible pair and retry.
+        List<List<RebalanceChestState<TItem>>>? assignment = null;
+        while (groups.Count >= 1)
+        {
+            assignment = TryAssignGroupsContiguously(groups, autoStates);
+            if (assignment != null || groups.Count == 1)
+                break;
+            MergeSmallestPair(groups);
+            groups.Sort((a, b) => a.MinCategoryOrder.CompareTo(b.MinCategoryOrder));
+        }
+
+        var unplaced = new List<RebalancePoolStack<TItem>>();
+
+        for (int gIdx = 0; gIdx < groups.Count; gIdx++)
+        {
+            CategoryGroup group = groups[gIdx];
+            var groupStacks = new List<RebalancePoolStack<TItem>>(group.StackCount);
+            foreach (ItemCategory cat in group.Categories.OrderBy(c => (int)c))
+                groupStacks.AddRange(stacksByCat[cat]);
+
+            groupStacks.Sort((a, b) =>
+            {
+                ItemFacts fa = a.Facts;
+                ItemFacts fb = b.Facts;
+                return ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+            });
+
+            List<RebalanceChestState<TItem>> targetChests = assignment != null && gIdx < assignment.Count
+                ? assignment[gIdx]
+                : new List<RebalanceChestState<TItem>>();
+
+            int curChestIdx = 0;
+            var usedForGroup = new List<RebalanceChestState<TItem>>();
+
+            for (int i = 0; i < groupStacks.Count; i++)
+            {
+                RebalancePoolStack<TItem> stack = groupStacks[i];
+                while (curChestIdx < targetChests.Count && targetChests[curChestIdx].RemainingSlots <= 0)
+                    curChestIdx++;
+
+                if (curChestIdx < targetChests.Count)
+                {
+                    RebalanceChestState<TItem> target = targetChests[curChestIdx];
+                    target.Assigned.Add(stack);
+                    stack.AssignedChestIndex = target.Input.ChestIndex;
+                    if (usedForGroup.Count == 0 || usedForGroup[^1] != target)
+                        usedForGroup.Add(target);
+                }
+                else
+                {
+                    unplaced.Add(stack);
+                }
+            }
+
+            if (group.Categories.Count == 1 && usedForGroup.Count >= 2)
+            {
+                ItemCategory onlyCat = group.Categories.First();
+                for (int u = 0; u < usedForGroup.Count; u++)
+                {
+                    usedForGroup[u].IsSingleCategoryOverflow = true;
+                    usedForGroup[u].OverflowCategory = onlyCat;
+                    usedForGroup[u].OverflowPartIndex = u + 1;
+                }
+            }
+        }
+
+        // Capacity-safe spill for any remaining stacks (guaranteed to fit when sum(FreeCapacity) >= pool.Count).
+        for (int i = 0; i < unplaced.Count; i++)
+        {
+            RebalancePoolStack<TItem> stack = unplaced[i];
+            RebalanceChestState<TItem>? best = null;
+            for (int c = 0; c < autoStates.Count; c++)
+            {
+                if (autoStates[c].RemainingSlots > 0)
+                {
+                    best = autoStates[c];
+                    break;
+                }
+            }
+
+            if (best != null)
+            {
+                best.Assigned.Add(stack);
+                stack.AssignedChestIndex = best.Input.ChestIndex;
+            }
+        }
+    }
+
+    static List<List<RebalanceChestState<TItem>>>? TryAssignGroupsContiguously<TItem>(
+        List<CategoryGroup> groups,
+        List<RebalanceChestState<TItem>> autoStates)
+    {
+        var result = new List<List<RebalanceChestState<TItem>>>(groups.Count);
+        int cursor = 0;
+
+        for (int g = 0; g < groups.Count; g++)
+        {
+            int needed = groups[g].StackCount;
+            if (needed <= 0)
+            {
+                result.Add(new List<RebalanceChestState<TItem>>());
+                continue;
+            }
+
+            var slice = new List<RebalanceChestState<TItem>>();
+            int provided = 0;
+
+            while (cursor < autoStates.Count && provided < needed)
+            {
+                RebalanceChestState<TItem> chest = autoStates[cursor++];
+                slice.Add(chest);
+                provided += chest.RemainingSlots;
+            }
+
+            if (provided < needed)
+                return null;
+
+            result.Add(slice);
+        }
+
+        return result;
+    }
+
+    static void MergeSmallestPair(List<CategoryGroup> groups)
+    {
+        int bestA = 0;
+        int bestB = 1;
+        int bestScore = int.MaxValue;
+
+        for (int i = 0; i < groups.Count; i++)
+        {
+            for (int j = i + 1; j < groups.Count; j++)
+            {
+                int combined = groups[i].StackCount + groups[j].StackCount;
+                bool sameFamily = groups[i].PrimaryFamily == groups[j].PrimaryFamily;
+                bool hasMisc = groups[i].PrimaryFamily == StorageFamily.Misc || groups[j].PrimaryFamily == StorageFamily.Misc;
+                int penalty = sameFamily ? 0 : (hasMisc ? 1 : 3);
+                int score = combined * 10 + penalty;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestA = i;
+                    bestB = j;
+                }
+            }
+        }
+
+        foreach (ItemCategory cat in groups[bestB].Categories)
+            groups[bestA].Categories.Add(cat);
+        groups[bestA].StackCount += groups[bestB].StackCount;
+        groups.RemoveAt(bestB);
+    }
+
+    static bool TrySplitLargestGroup<TItem>(
+        List<CategoryGroup> groups,
+        Dictionary<ItemCategory, List<RebalancePoolStack<TItem>>> stacksByCat)
+    {
+        CategoryGroup? candidate = null;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            CategoryGroup g = groups[i];
+            if (g.Categories.Count < 2) continue;
+            if (candidate == null ||
+                g.StackCount > candidate.StackCount ||
+                (g.StackCount == candidate.StackCount && g.Categories.Count > candidate.Categories.Count))
+            {
+                candidate = g;
+            }
+        }
+
+        if (candidate == null)
+            return false;
+
+        ItemCategory largestCat = candidate.Categories
+            .OrderByDescending(c => stacksByCat[c].Count)
+            .ThenBy(c => (int)c)
+            .First();
+
+        int catCount = stacksByCat[largestCat].Count;
+        candidate.Categories.Remove(largestCat);
+        candidate.StackCount -= catCount;
+
+        var split = new CategoryGroup();
+        split.Categories.Add(largestCat);
+        split.StackCount = catCount;
+        groups.Add(split);
+        return true;
+    }
+
+    static ChestRebalancePlan<TItem> BuildChestRebalancePlan<TItem>(
+        RebalanceChestState<TItem> state,
+        SortOptions options,
+        bool portuguese)
+    {
+        RoomChestInput<TItem> input = state.Input;
+        int capacity = input.Capacity;
+
+        state.Assigned.Sort((a, b) =>
+        {
+            ItemFacts fa = a.Facts;
+            ItemFacts fb = b.Facts;
+            int cmp = ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+            if (cmp != 0) return cmp;
+            int cIdx = a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+            if (cIdx != 0) return cIdx;
+            return a.OriginSlot.CompareTo(b.OriginSlot);
+        });
+
+        var outSlots = new ChestRebalanceSlot<TItem>[capacity];
+        int writeIdx = 0;
+        int itemsCount = 0;
+        var finalFacts = new List<ItemFacts>(capacity);
+
+        for (int s = 0; s < capacity; s++)
+        {
+            if (state.LockedSlots.TryGetValue(s, out var locked))
+            {
+                outSlots[s] = new ChestRebalanceSlot<TItem>
+                {
+                    TargetSlot = s,
+                    Item = locked.Item,
+                    Stack = locked.Stack,
+                    IsEmpty = false,
+                    Locked = true,
+                    NeedsClone = false,
+                    FromBackpack = false,
+                    SourceChestIndex = input.ChestIndex,
+                    SourceSlot = locked.OriginalSlot,
+                    Type = locked.Facts.Type,
+                    Prefix = locked.Facts.Prefix
+                };
+                finalFacts.Add(locked.Facts);
+                itemsCount++;
+                continue;
+            }
+
+            if (writeIdx < state.Assigned.Count)
+            {
+                RebalancePoolStack<TItem> placed = state.Assigned[writeIdx++];
+                outSlots[s] = new ChestRebalanceSlot<TItem>
+                {
+                    TargetSlot = s,
+                    Item = placed.Item,
+                    Stack = placed.Stack,
+                    IsEmpty = false,
+                    Locked = false,
+                    NeedsClone = placed.NeedsClone,
+                    FromBackpack = !placed.FromChest,
+                    SourceChestIndex = placed.OriginChestIndex,
+                    SourceSlot = placed.OriginSlot,
+                    Type = placed.Facts.Type,
+                    Prefix = placed.Facts.Prefix
+                };
+                finalFacts.Add(placed.Facts);
+                itemsCount++;
+            }
+            else
+            {
+                outSlots[s] = new ChestRebalanceSlot<TItem>
+                {
+                    TargetSlot = s,
+                    Item = default,
+                    Stack = 0,
+                    IsEmpty = true,
+                    Locked = false,
+                    NeedsClone = false,
+                    FromBackpack = false,
+                    SourceChestIndex = -1,
+                    SourceSlot = -1,
+                    Type = 0,
+                    Prefix = 0
+                };
+            }
+        }
+
+        bool changed = false;
+        for (int s = 0; s < capacity; s++)
+        {
+            bool origEmpty = s >= input.Slots.Length || input.Slots[s].IsEmpty;
+            ChestRebalanceSlot<TItem> target = outSlots[s];
+            if (origEmpty != target.IsEmpty)
+            {
+                changed = true;
+                break;
+            }
+
+            if (!origEmpty)
+            {
+                SlotEntry<TItem> orig = input.Slots[s];
+                if (orig.Facts.Type != target.Type ||
+                    orig.Facts.Prefix != target.Prefix ||
+                    orig.Stack != target.Stack ||
+                    orig.Locked != target.Locked)
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        string? suggestedName = null;
+        if (input.Role == ChestRole.AutoManaged)
+        {
+            if (itemsCount == 0)
+            {
+                suggestedName = "";
+            }
+            else if (state.IsSingleCategoryOverflow)
+            {
+                string baseName = ChestNamer.CategoryDisplayName(state.OverflowCategory, portuguese);
+                suggestedName = ChestNamer.FormatOverflowName(baseName, state.OverflowPartIndex);
+            }
+            else
+            {
+                suggestedName = ChestNamer.SuggestName(finalFacts, portuguese);
+            }
+        }
+
+        return new ChestRebalancePlan<TItem>
+        {
+            ChestIndex = input.ChestIndex,
+            Role = input.Role,
+            Slots = outSlots,
+            Changed = changed,
+            ItemsCount = itemsCount,
+            SuggestedAutoName = suggestedName
+        };
+    }
+
+    public static List<ItemSearchMatch> SearchChests(
+        string? query,
+        int playerTileX,
+        int playerTileY,
+        IReadOnlyList<ItemSearchChestInput> chests,
+        bool portuguese)
+    {
+        var matches = new List<ItemSearchMatch>();
+        string normQuery = ChestNameParser.Normalize(query);
+        if (normQuery.Length == 0)
+            return matches;
+
+        for (int i = 0; i < chests.Count; i++)
+        {
+            ItemSearchChestInput chest = chests[i];
+            var grouped = new Dictionary<string, (string DisplayName, int Total)>(StringComparer.Ordinal);
+            int totalQty = 0;
+
+            for (int j = 0; j < chest.Items.Count; j++)
+            {
+                var (itemName, stack) = chest.Items[j];
+                if (stack <= 0 || string.IsNullOrWhiteSpace(itemName))
+                    continue;
+
+                string normName = ChestNameParser.Normalize(itemName);
+                if (!normName.Contains(normQuery, StringComparison.Ordinal))
+                    continue;
+
+                if (grouped.TryGetValue(normName, out var prev))
+                    grouped[normName] = (prev.DisplayName, prev.Total + stack);
+                else
+                    grouped[normName] = (itemName.Trim(), stack);
+
+                totalQty += stack;
+            }
+
+            if (totalQty <= 0)
+                continue;
+
+            int dx = (chest.X + 1) - playerTileX;
+            int dy = (chest.Y + 1) - playerTileY;
+            int distanceTiles = (int)Math.Round(Math.Sqrt(dx * dx + dy * dy));
+
+            var matchedItems = grouped.Values
+                .OrderByDescending(v => v.Total)
+                .ThenBy(v => v.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .Select(v => (v.DisplayName, v.Total))
+                .ToList();
+
+            matches.Add(new ItemSearchMatch
+            {
+                ChestIndex = chest.ChestIndex,
+                X = chest.X,
+                Y = chest.Y,
+                ChestName = chest.Name,
+                MatchedItems = matchedItems,
+                TotalQuantity = totalQty,
+                DistanceTiles = distanceTiles,
+                DirectionText = FormatDirection(dx, dy, portuguese)
+            });
+        }
+
+        matches.Sort((a, b) =>
+        {
+            int d = a.DistanceTiles.CompareTo(b.DistanceTiles);
+            if (d != 0) return d;
+            int q = b.TotalQuantity.CompareTo(a.TotalQuantity);
+            if (q != 0) return q;
+            return a.ChestIndex.CompareTo(b.ChestIndex);
+        });
+
+        return matches;
+    }
+
+    static string FormatDirection(int dx, int dy, bool portuguese)
+    {
+        if (Math.Abs(dx) <= 2 && Math.Abs(dy) <= 2)
+            return portuguese ? "aqui perto" : "right here";
+
+        var parts = new List<string>(2);
+        if (Math.Abs(dy) > 2)
+        {
+            int distY = Math.Abs(dy);
+            if (portuguese)
+                parts.Add(dy < 0 ? $"{distY} blocos acima" : $"{distY} blocos abaixo");
+            else
+                parts.Add(dy < 0 ? $"{distY} tiles up" : $"{distY} tiles down");
+        }
+
+        if (Math.Abs(dx) > 2)
+        {
+            int distX = Math.Abs(dx);
+            if (portuguese)
+                parts.Add(dx < 0 ? $"{distX} blocos à esquerda" : $"{distX} blocos à direita");
+            else
+                parts.Add(dx < 0 ? $"{distX} tiles left" : $"{distX} tiles right");
+        }
+
+        return string.Join(", ", parts);
+    }
 }
 
 public static class ChestNamer
@@ -1168,9 +2600,12 @@ public static class ChestNamer
         "Munição",
         "Poções",
         "Montarias",
+        "Pesca",
         "Minérios",
+        "Ervas",
         "Blocos",
         "Móveis",
+        "Troféus",
         "Materiais",
         "Moedas",
         "Diversos"
@@ -1186,9 +2621,12 @@ public static class ChestNamer
         "Ammo",
         "Potions",
         "Mounts",
+        "Fishing",
         "Ores",
+        "Herbs",
         "Blocks",
         "Furniture",
+        "Trophies",
         "Materials",
         "Coins",
         "Misc"
@@ -1235,6 +2673,25 @@ public static class ChestNamer
     }
 
     public static string MixedLabel(bool portuguese) => portuguese ? "Misto" : "Mixed";
+
+    public static bool IsMixedLabel(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        string normalized = ChestNameParser.Normalize(name);
+        return normalized is "misto" or "mixed";
+    }
+
+    public static string FormatOverflowName(string baseName, int partIndex)
+    {
+        if (partIndex <= 1)
+            return baseName.Length <= MaxChestNameLength ? baseName : baseName.Substring(0, MaxChestNameLength);
+
+        string suffix = $" {partIndex}";
+        int maxBase = Math.Max(1, MaxChestNameLength - suffix.Length);
+        string trimmed = baseName.Length > maxBase ? baseName.Substring(0, maxBase).TrimEnd() : baseName;
+        return trimmed + suffix;
+    }
 
     public static string? SuggestName(IEnumerable<ItemFacts> items, bool portuguese)
     {
@@ -1290,10 +2747,29 @@ public static class ChestNamer
             return false;
 
         string normalized = ChestNameParser.Normalize(chestName);
-        return AutoNamesNormalized.Contains(normalized);
+        if (AutoNamesNormalized.Contains(normalized))
+            return true;
+
+        int lastSpace = normalized.LastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace < normalized.Length - 1)
+        {
+            bool allDigits = true;
+            for (int i = lastSpace + 1; i < normalized.Length; i++)
+            {
+                if (!char.IsDigit(normalized[i]))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits && AutoNamesNormalized.Contains(normalized.Substring(0, lastSpace)))
+                return true;
+        }
+
+        return false;
     }
 
-    public static bool CanRenameChest(string? currentName, bool updateAutoNamed, bool force)
+    public static bool CanRenameChest(string? currentName, bool updateAutoNamed, bool force, bool isTrackedAutoNamed = false)
     {
         if (ChestNameParser.IsIgnored(currentName))
             return false;
@@ -1304,7 +2780,6 @@ public static class ChestNamer
         if (force)
             return true;
 
-        return updateAutoNamed && IsAutoGeneratedName(currentName);
+        return updateAutoNamed && (isTrackedAutoNamed || IsMixedLabel(currentName) || IsAutoGeneratedName(currentName));
     }
 }
-
