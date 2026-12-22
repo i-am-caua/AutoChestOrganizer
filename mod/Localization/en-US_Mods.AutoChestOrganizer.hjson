@@ -69,6 +69,14 @@
         "Label": "Deposit by dominant category",
         "Tooltip": "Deposits items into nearby chests where most items share the same category."
       },
+      "SmartDepositFillEmptyChests": {
+        "Label": "Use empty chests automatically",
+        "Tooltip": "When an item has no matching chest yet, clusters it by category/family into empty unnamed chests (protects custom names and #ignore)."
+      },
+      "RoomActionDepositsBackpack": {
+        "Label": "Room button stores backpack",
+        "Tooltip": "When tapping Room (/org room), also stores all loose backpack items (slots 10–49) into nearby chests before sorting and naming."
+      },
       "NearbyChestRadius": {
         "Label": "Nearby chest radius (tiles)",
         "Tooltip": "Maximum distance in tiles when scanning for nearby chests."
@@ -134,6 +142,12 @@
     "MouseBusy": "[Org] Put down the item on your cursor first.",
     "DepositDone": "[Org] Smart deposit: moved {0} item(s) into {1} chest(s).",
     "DepositNone": "[Org] No backpack items matched any nearby chest.",
+    "ChestsFull": "[Org] Nearby chests are full (no free space for backpack items).",
+    "RoomSummary": "[Org] Room organized: {0}.",
+    "PartDeposited": "{0} item(s) stored",
+    "PartSorted": "{0} chest(s) sorted",
+    "PartConsolidated": "{0} stack(s) merged",
+    "PartNamed": "{0} named",
     "RoomSorted": "[Org] Room organized: sorted {0} chest(s).",
     "RoomSortedNamed": "[Org] Room organized: sorted {0} chest(s), named {1}.",
     "RoomSortedConsolidated": "[Org] Room organized: sorted {0} chest(s), consolidated {1} stack(s).",
@@ -150,7 +164,7 @@
     "TagsHeader": "[Org] Supported chest name tags (accents optional):",
     "TagsIgnore": "[Org] Protection: add #ignore, !ignore, #lock, !trancar, or #fixo to skip a chest.",
     "HelpHeader": "[Org] Available commands:",
-    "HelpLines": " /org or /org room — organize and name all nearby chests\n /org chest — organize the open chest or bank\n /org inv — sort backpack slots 10–49\n /org deposit — smart deposit backpack to nearby chests\n /org consolidate — merge split stacks across chests & sort all\n /org rename [force] — auto-name nearby chests by contents\n /org menu [show|hide] — show or hide the Tools/Quick Stack menu extension\n /org tags — list supported chest name category tags",
+    "HelpLines": " /org or /org room — store backpack into nearby chests, consolidate, sort & name all\n /org chest — organize the open chest or bank\n /org inv — sort backpack slots 10–49\n /org deposit — smart deposit backpack to nearby chests (including empty ones)\n /org consolidate — merge split stacks across chests & sort all\n /org rename [force] — auto-name nearby chests by contents\n /org menu [show|hide] — show or hide the Tools/Quick Stack menu extension\n /org tags — list supported chest name category tags",
     "ActionError": "[Org] Organize error: {0}"
   }
 }

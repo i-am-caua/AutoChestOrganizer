@@ -48,8 +48,8 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(true)]
     public bool RespectFavorites = true;
 
-    [DefaultValue(false)]
-    public bool ConsolidateAcrossChests;
+    [DefaultValue(true)]
+    public bool ConsolidateAcrossChests = true;
 
     [Header("SmartDeposit")]
     [DefaultValue(true)]
@@ -58,8 +58,14 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(true)]
     public bool SmartDepositByMatchingItem = true;
 
-    [DefaultValue(false)]
-    public bool SmartDepositByDominantCategory;
+    [DefaultValue(true)]
+    public bool SmartDepositByDominantCategory = true;
+
+    [DefaultValue(true)]
+    public bool SmartDepositFillEmptyChests = true;
+
+    [DefaultValue(true)]
+    public bool RoomActionDepositsBackpack = true;
 
     [Range(10, 80)]
     [Increment(5)]

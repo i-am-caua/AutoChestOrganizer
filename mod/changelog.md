@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — 2026-12-22
+
+- **Botão `Sala` guarda a mochila automaticamente:** ao tocar em `Sala` (`/org` ou `/org sala`), o mod agora também guarda todos os itens soltos da mochila (slots `10–49`) nos baús próximos antes de consolidar, ordenar e nomear tudo (configurável em `RoomActionDepositsBackpack`).
+- **Distribuição inteligente em baús vazios:** `Depositar` e `Sala` agora agrupam itens sem baú compatível por família de armazenamento (`Combate/Equipamentos`, `Consumíveis`, `Mineração/Materiais`, `Construção/Decoração`, `Diversos`) e distribuem automaticamente entre baús vazios e sem nome (ou auto-nomeados), funcionando perfeitamente mesmo no início do jogo com apenas 2 baús vazios.
+- **Proteção mantida:** hotbar (`0–9`), moedas (`50–53`), munição (`54–57`), itens favoritados, baús com `#ignore` e nomes manuais personalizados nunca são alterados.
+- **Novos padrões mais inteligentes:** `ConsolidateAcrossChests`, `SmartDepositByDominantCategory`, `SmartDepositFillEmptyChests` e `RoomActionDepositsBackpack` agora vêm ativados por padrão.
+- Resumo de sala mais claro no chat (`guardados`, `ordenados`, `pilhas consolidadas`, `nomeados`) e aviso específico quando todos os baús próximos estiverem cheios.
+
 ## 1.2.0 — 2026-12-22
 
 - **Extensão compacta no menu nativo Ferramentas/Quick Stack:** a barra flutuante fixa foi substituída por um painel compacto (`186 × 92 px`) que fica **100% oculto** no inventário normal e aparece apenas quando você abre o menu nativo de Ferramentas/Quick Stack (`GUIBuilderAccToggles`).

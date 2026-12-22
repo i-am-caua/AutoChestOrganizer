@@ -28,6 +28,9 @@ internal static class Program
         Test("ChestNamer handles mixed, empty, and coins-only chests", TestChestNamerMixedAndEdgeCases);
         Test("ChestNamer.CanRenameChest protects custom and ignored names", TestChestNamerProtection);
         Test("ToolsDockLayout anchors below, flips above/right, and clamps to screen", TestToolsDockLayout);
+        Test("PlanSmartCategorySeeds clusters items into 2 empty chests by family", TestSmartSeedTwoEmptyChests);
+        Test("PlanSmartCategorySeeds assigns 1 empty chest per category when enough exist", TestSmartSeedManyEmptyChests);
+        Test("RankDepositTargets protects custom names and #ignore during empty/overflow fill", TestSmartDepositProtectsCustomAndIgnoredChests);
 
         Console.WriteLine($"Tests completed: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
@@ -559,5 +562,77 @@ internal static class Program
         var (x4, y4) = ToolsDockLayout.ComputeAnchor(750, 40, 120, 40, 186f, 92f, 800f, 300f);
         AssertEqual(800f - 186f - ToolsDockLayout.Margin, x4, "Right-edge X clamped inside screen");
         AssertEqual(86f, y4, "Clamped Y sits below region");
+    }
+
+    static void TestSmartSeedTwoEmptyChests()
+    {
+        var chests = new List<DepositChestSnapshot>
+        {
+            new() { ChestIndex = 0, Name = "", IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+            new() { ChestIndex = 1, Name = "", IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+        };
+
+        var backpack = new List<ItemFacts>
+        {
+            Make(1, createTile: 2, tileSolid: true, name: "Dirt Block"),
+            Make(2, createTile: 1, tileSolid: true, name: "Stone Block"),
+            Make(3, createTile: 14, tileFrameImportant: true, name: "Wooden Table"),
+            Make(4, createTile: 7, tileSolid: true, tileIsOre: true, material: true, name: "Copper Ore"),
+            Make(5, material: true, name: "Gel"),
+            Make(6, material: true, name: "Lens"),
+            Make(7, damage: 20, melee: true, name: "Sword"),
+            Make(8, potion: true, healLife: 50, name: "Potion"),
+        };
+
+        var seeds = SortEngine.PlanSmartCategorySeeds(backpack, chests, true, true, true);
+        AssertEqual(seeds[ItemCategory.BlocksAndWalls], seeds[ItemCategory.FurnitureAndDecor], "BuildingAndDecor shares Chest 0");
+        AssertEqual(seeds[ItemCategory.OresAndBars], seeds[ItemCategory.Materials], "MiningAndCrafting shares Chest 1");
+        Assert(seeds[ItemCategory.BlocksAndWalls] != seeds[ItemCategory.OresAndBars], "BuildingAndDecor and MiningAndCrafting split across the 2 empty chests");
+
+        foreach (ItemFacts item in backpack)
+        {
+            var targets = SortEngine.RankDepositTargets(in item, chests, true, true, true, fillEmptyChests: true, categorySeeds: seeds);
+            Assert(targets.Count > 0, $"Item '{item.Name}' must receive at least one target chest");
+            AssertEqual(seeds[ItemClassifier.Classify(in item)], targets[0].ChestIndex, $"Item '{item.Name}' goes to seeded chest first");
+        }
+    }
+
+    static void TestSmartSeedManyEmptyChests()
+    {
+        var chests = new List<DepositChestSnapshot>
+        {
+            new() { ChestIndex = 10, Name = "", IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+            new() { ChestIndex = 11, Name = "", IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+            new() { ChestIndex = 12, Name = "", IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+            new() { ChestIndex = 13, Name = "", IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+        };
+
+        var backpack = new List<ItemFacts>
+        {
+            Make(1, createTile: 7, tileSolid: true, tileIsOre: true, material: true, name: "Iron Ore"),
+            Make(2, createTile: 2, tileSolid: true, name: "Dirt Block"),
+            Make(3, potion: true, healLife: 100, name: "Healing Potion"),
+        };
+
+        var seeds = SortEngine.PlanSmartCategorySeeds(backpack, chests, true, true, true);
+        AssertEqual(3, seeds.Values.Distinct().Count(), "Each of the 3 categories gets its own empty chest");
+    }
+
+    static void TestSmartDepositProtectsCustomAndIgnoredChests()
+    {
+        var chests = new List<DepositChestSnapshot>
+        {
+            new() { ChestIndex = 0, Name = "Meus Tesouros", IsAutoOrUnnamed = false, OccupiedSlots = 5, EmptySlots = 35 },
+            new() { ChestIndex = 1, Name = "Extra #ignore", IsIgnored = true, IsAutoOrUnnamed = true, OccupiedSlots = 0, EmptySlots = 40 },
+            new() { ChestIndex = 2, Name = "Minérios", IsAutoOrUnnamed = true, OccupiedSlots = 10, EmptySlots = 30, NameCategories = new List<ItemCategory> { ItemCategory.OresAndBars }, ExistingCategories = new HashSet<ItemCategory> { ItemCategory.OresAndBars } },
+            new() { ChestIndex = 3, Name = "Misto", IsAutoOrUnnamed = true, OccupiedSlots = 10, EmptySlots = 25 },
+        };
+
+        var weapon = Make(10, damage: 25, melee: true, name: "Iron Broadsword");
+        var targets = SortEngine.RankDepositTargets(in weapon, chests, true, true, true, fillEmptyChests: true, categorySeeds: null);
+        Assert(!targets.Any(t => t.ChestIndex == 0), "Custom manually-named chest must never receive unrelated overflow");
+        Assert(!targets.Any(t => t.ChestIndex == 1), "#ignore chest must never receive overflow");
+        AssertEqual(3, targets[0].ChestIndex, "Misto/unnamed auto chest preferred over category-specific Minérios");
+        Assert(targets.Any(t => t.ChestIndex == 2), "Auto-named Minérios available only as last-resort overflow");
     }
 }

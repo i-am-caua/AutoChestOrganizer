@@ -341,7 +341,7 @@ public class AutoChestSystem : ModSystem
                 return;
             }
 
-            if (ChestOrganizerService.SmartDepositNearby(player, cfg, out int moved, out int chests))
+            if (ChestOrganizerService.SmartDepositNearby(player, cfg, out int moved, out int chests, out bool blockedByFullChests))
             {
                 PlayCue(cfg, SoundID.Grab);
                 Notify(cfg, Text("DepositDone", moved, chests), new Color(110, 235, 255));
@@ -349,7 +349,7 @@ public class AutoChestSystem : ModSystem
             else if (!silent)
             {
                 PlayCue(cfg, SoundID.MenuTick);
-                Notify(cfg, Text("DepositNone"), new Color(200, 220, 255));
+                Notify(cfg, blockedByFullChests ? Text("ChestsFull") : Text("DepositNone"), blockedByFullChests ? new Color(255, 210, 120) : new Color(200, 220, 255));
             }
         }
         catch (Exception ex)
@@ -370,18 +370,31 @@ public class AutoChestSystem : ModSystem
             {
                 if (player.chest != -1)
                 {
-                    bool sorted = ChestOrganizerService.SortOpenContainer(player, cfg);
-                    bool named = player.chest >= 0 && cfg.AutoNameChests &&
-                                 ChestOrganizerService.TryAutoNameWorldChest(player.chest, player, cfg, force: false);
-                    PlayCue(cfg, sorted || named ? SoundID.Grab : SoundID.MenuTick);
-                    string msg = (sorted, named) switch
+                    ChestOrganizerService.OrganizeNearbyChests(
+                        player,
+                        cfg,
+                        forceConsolidate,
+                        out int mpDeposited,
+                        out int mpSorted,
+                        out _,
+                        out int mpNamed,
+                        out _,
+                        out bool mpFull);
+
+                    bool mpChanged = mpDeposited > 0 || mpSorted > 0 || mpNamed > 0;
+                    PlayCue(cfg, mpChanged ? SoundID.Grab : SoundID.MenuTick);
+                    if (mpChanged)
                     {
-                        (true, true) => Text("ContainerSortedNamed", Main.chest[player.chest].name ?? ""),
-                        (false, true) => Text("ContainerNamed", Main.chest[player.chest].name ?? ""),
-                        (true, false) => Text("ContainerSorted"),
-                        _ => Text("NothingToChange")
-                    };
-                    Notify(cfg, msg, new Color(130, 240, 170));
+                        var mpParts = new List<string>(3);
+                        if (mpDeposited > 0) mpParts.Add(Text("PartDeposited", mpDeposited));
+                        if (mpSorted > 0) mpParts.Add(Text("PartSorted", mpSorted));
+                        if (mpNamed > 0) mpParts.Add(Text("PartNamed", mpNamed));
+                        Notify(cfg, Text("RoomSummary", string.Join(", ", mpParts)), new Color(130, 240, 170));
+                    }
+                    else
+                    {
+                        Notify(cfg, mpFull ? Text("ChestsFull") : Text("NothingToChange"), mpFull ? new Color(255, 210, 120) : new Color(200, 220, 255));
+                    }
                 }
                 Notify(cfg, Text("MultiplayerClientNotice"), new Color(255, 210, 120));
                 return;
@@ -391,10 +404,12 @@ public class AutoChestSystem : ModSystem
                 player,
                 cfg,
                 forceConsolidate,
+                out int itemsDeposited,
                 out int chestsSorted,
                 out int stacksConsolidated,
                 out int chestsNamed,
-                out int nearbyCount);
+                out int nearbyCount,
+                out bool blockedByFullChests);
 
             if (nearbyCount == 0)
             {
@@ -406,23 +421,17 @@ public class AutoChestSystem : ModSystem
             if (changed)
             {
                 PlayCue(cfg, SoundID.Grab);
-                string message;
-                if (stacksConsolidated > 0 && chestsNamed > 0)
-                    message = Text("RoomSortedConsolidatedNamed", chestsSorted, stacksConsolidated, chestsNamed);
-                else if (stacksConsolidated > 0)
-                    message = Text("RoomSortedConsolidated", chestsSorted, stacksConsolidated);
-                else if (chestsSorted > 0 && chestsNamed > 0)
-                    message = Text("RoomSortedNamed", chestsSorted, chestsNamed);
-                else if (chestsNamed > 0)
-                    message = Text("ChestsNamed", chestsNamed);
-                else
-                    message = Text("RoomSorted", chestsSorted);
-                Notify(cfg, message, new Color(130, 240, 170));
+                var parts = new List<string>(4);
+                if (itemsDeposited > 0) parts.Add(Text("PartDeposited", itemsDeposited));
+                if (chestsSorted > 0) parts.Add(Text("PartSorted", chestsSorted));
+                if (stacksConsolidated > 0) parts.Add(Text("PartConsolidated", stacksConsolidated));
+                if (chestsNamed > 0) parts.Add(Text("PartNamed", chestsNamed));
+                Notify(cfg, Text("RoomSummary", string.Join(", ", parts)), new Color(130, 240, 170));
             }
             else
             {
                 PlayCue(cfg, SoundID.MenuTick);
-                Notify(cfg, Text("RoomNone"), new Color(200, 220, 255));
+                Notify(cfg, blockedByFullChests ? Text("ChestsFull") : Text("RoomNone"), blockedByFullChests ? new Color(255, 210, 120) : new Color(200, 220, 255));
             }
         }
         catch (Exception ex)

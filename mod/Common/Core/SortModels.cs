@@ -195,14 +195,26 @@ public sealed class SortPlan<TItem>
     }
 }
 
+public enum StorageFamily
+{
+    CombatAndGear = 0,
+    Consumables = 1,
+    MiningAndCrafting = 2,
+    BuildingAndDecor = 3,
+    Misc = 4
+}
+
 public sealed class DepositChestSnapshot
 {
     public int ChestIndex { get; init; }
     public string Name { get; init; } = "";
     public bool IsIgnored { get; init; }
+    public bool IsAutoOrUnnamed { get; init; } = true;
+    public int OccupiedSlots { get; set; }
     public List<ItemCategory> NameCategories { get; init; } = new();
     public HashSet<int> ExistingTypes { get; init; } = new();
     public HashSet<(int Type, int Prefix)> ExistingTypePrefixes { get; init; } = new();
+    public HashSet<ItemCategory> ExistingCategories { get; init; } = new();
     public ItemCategory? DominantCategory { get; init; }
     public int EmptySlots { get; set; }
     public Dictionary<(int Type, int Prefix), int> PartialFreeSpace { get; init; } = new();
@@ -347,6 +359,23 @@ public static class ItemClassifier
 
         return false;
     }
+
+    public static StorageFamily GetStorageFamily(ItemCategory category) => category switch
+    {
+        ItemCategory.Weapons or
+        ItemCategory.Tools or
+        ItemCategory.Armor or
+        ItemCategory.Accessories or
+        ItemCategory.AmmoAndBait or
+        ItemCategory.MountsAndPets or
+        ItemCategory.VanityAndDyes => StorageFamily.CombatAndGear,
+        ItemCategory.PotionsAndFood => StorageFamily.Consumables,
+        ItemCategory.OresAndBars or
+        ItemCategory.Materials => StorageFamily.MiningAndCrafting,
+        ItemCategory.BlocksAndWalls or
+        ItemCategory.FurnitureAndDecor => StorageFamily.BuildingAndDecor,
+        _ => StorageFamily.Misc
+    };
 
     public static int WeaponSubRank(in ItemFacts f)
     {
@@ -720,6 +749,239 @@ public static class SortEngine
         return null;
     }
 
+    public static Dictionary<ItemCategory, int> PlanSmartCategorySeeds(
+        IReadOnlyList<ItemFacts> backpackItems,
+        IReadOnlyList<DepositChestSnapshot> chests,
+        bool byChestName,
+        bool byMatchingItem,
+        bool byDominantCategory)
+    {
+        var seeds = new Dictionary<ItemCategory, int>();
+        var demandByCat = new Dictionary<ItemCategory, int>();
+
+        for (int i = 0; i < backpackItems.Count; i++)
+        {
+            ItemFacts facts = backpackItems[i];
+            if (facts.IsEmpty || facts.IsCoin || facts.Favorited)
+                continue;
+
+            if (RankDepositTargets(in facts, chests, byChestName, byMatchingItem, byDominantCategory).Count > 0)
+                continue;
+
+            ItemCategory cat = ItemClassifier.Classify(in facts);
+            demandByCat.TryGetValue(cat, out int prev);
+            demandByCat[cat] = prev + 1;
+        }
+
+        if (demandByCat.Count == 0)
+            return seeds;
+
+        var emptyChests = new List<DepositChestSnapshot>();
+        var eligibleChests = new List<DepositChestSnapshot>();
+        var projectedFree = new Dictionary<int, int>(chests.Count);
+        var assignedFamilies = new Dictionary<int, HashSet<StorageFamily>>(chests.Count);
+        var seededEmptyChestIndices = new HashSet<int>();
+
+        for (int i = 0; i < chests.Count; i++)
+        {
+            DepositChestSnapshot chest = chests[i];
+            if (chest.IsIgnored)
+                continue;
+
+            projectedFree[chest.ChestIndex] = chest.EmptySlots;
+            var families = new HashSet<StorageFamily>();
+            foreach (ItemCategory cat in chest.ExistingCategories)
+                families.Add(ItemClassifier.GetStorageFamily(cat));
+            foreach (ItemCategory cat in chest.NameCategories)
+                families.Add(ItemClassifier.GetStorageFamily(cat));
+            assignedFamilies[chest.ChestIndex] = families;
+
+            if (chest.EmptySlots > 0 && chest.IsAutoOrUnnamed)
+            {
+                eligibleChests.Add(chest);
+                if (chest.OccupiedSlots == 0 && chest.NameCategories.Count == 0)
+                    emptyChests.Add(chest);
+            }
+        }
+
+        if (eligibleChests.Count == 0)
+            return seeds;
+
+        var unmatchedCats = demandByCat
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => (int)kv.Key)
+            .ToList();
+
+        // Phase 1: Seed empty untagged chests cleanly by category or storage family.
+        if (emptyChests.Count >= unmatchedCats.Count)
+        {
+            for (int i = 0; i < unmatchedCats.Count; i++)
+            {
+                var (cat, demand) = unmatchedCats[i];
+                DepositChestSnapshot target = emptyChests[i];
+                seeds[cat] = target.ChestIndex;
+                seededEmptyChestIndices.Add(target.ChestIndex);
+                assignedFamilies[target.ChestIndex].Add(ItemClassifier.GetStorageFamily(cat));
+                projectedFree[target.ChestIndex] = Math.Max(0, projectedFree[target.ChestIndex] - demand);
+            }
+        }
+        else if (emptyChests.Count > 0)
+        {
+            var familiesOrdered = unmatchedCats
+                .GroupBy(kv => ItemClassifier.GetStorageFamily(kv.Key))
+                .Select(g => new
+                {
+                    Family = g.Key,
+                    TotalDemand = g.Sum(x => x.Value),
+                    Categories = g.ToList()
+                })
+                .OrderByDescending(g => g.TotalDemand)
+                .ThenBy(g => (int)g.Family)
+                .ToList();
+
+            int seedCount = Math.Min(emptyChests.Count, familiesOrdered.Count);
+            var primaryCatPerChest = new HashSet<ItemCategory>();
+
+            for (int i = 0; i < seedCount; i++)
+            {
+                DepositChestSnapshot target = emptyChests[i];
+                var famGroup = familiesOrdered[i];
+                seededEmptyChestIndices.Add(target.ChestIndex);
+                assignedFamilies[target.ChestIndex].Add(famGroup.Family);
+                projectedFree[target.ChestIndex] = Math.Max(0, projectedFree[target.ChestIndex] - famGroup.TotalDemand);
+
+                for (int c = 0; c < famGroup.Categories.Count; c++)
+                {
+                    ItemCategory cat = famGroup.Categories[c].Key;
+                    seeds[cat] = target.ChestIndex;
+                    if (c == 0)
+                        primaryCatPerChest.Add(cat);
+                }
+            }
+
+            // If empty chests remain (fewer families than empty chests), split largest secondary categories.
+            int nextEmpty = seedCount;
+            if (nextEmpty < emptyChests.Count)
+            {
+                for (int i = 0; i < unmatchedCats.Count && nextEmpty < emptyChests.Count; i++)
+                {
+                    var (cat, demand) = unmatchedCats[i];
+                    if (primaryCatPerChest.Contains(cat))
+                        continue;
+
+                    if (seeds.TryGetValue(cat, out int oldChestIdx))
+                        projectedFree[oldChestIdx] = Math.Min(short.MaxValue, projectedFree[oldChestIdx] + demand);
+
+                    DepositChestSnapshot target = emptyChests[nextEmpty++];
+                    seeds[cat] = target.ChestIndex;
+                    seededEmptyChestIndices.Add(target.ChestIndex);
+                    assignedFamilies[target.ChestIndex].Add(ItemClassifier.GetStorageFamily(cat));
+                    projectedFree[target.ChestIndex] = Math.Max(0, projectedFree[target.ChestIndex] - demand);
+                }
+            }
+        }
+
+        // Phase 2: Assign remaining unmatched categories to the best available eligible chest.
+        for (int i = 0; i < unmatchedCats.Count; i++)
+        {
+            var (cat, demand) = unmatchedCats[i];
+            if (seeds.ContainsKey(cat))
+                continue;
+
+            StorageFamily fam = ItemClassifier.GetStorageFamily(cat);
+            DepositChestSnapshot? chosen = PickBestOverflowChest(eligibleChests, fam, demand, projectedFree, assignedFamilies, seededEmptyChestIndices);
+            if (chosen == null)
+                continue;
+
+            seeds[cat] = chosen.ChestIndex;
+            assignedFamilies[chosen.ChestIndex].Add(fam);
+            projectedFree[chosen.ChestIndex] = Math.Max(0, projectedFree[chosen.ChestIndex] - demand);
+        }
+
+        return seeds;
+    }
+
+    static DepositChestSnapshot? PickBestOverflowChest(
+        List<DepositChestSnapshot> eligibleChests,
+        StorageFamily family,
+        int demand,
+        Dictionary<int, int> projectedFree,
+        Dictionary<int, HashSet<StorageFamily>> assignedFamilies,
+        HashSet<int> seededEmptyChestIndices)
+    {
+        DepositChestSnapshot? bestSameFamFits = null;
+        int bestSameFamFitsFree = -1;
+
+        DepositChestSnapshot? bestSameFamAny = null;
+        int bestSameFamAnyFree = -1;
+
+        DepositChestSnapshot? bestAnyFree = null;
+        int bestAnyFreeScore = -1;
+        bool bestAnyIsNeutral = false;
+
+        DepositChestSnapshot? fallback = null;
+        int fallbackFree = -1;
+
+        for (int i = 0; i < eligibleChests.Count; i++)
+        {
+            DepositChestSnapshot c = eligibleChests[i];
+            int free = projectedFree[c.ChestIndex];
+            bool sameFam = assignedFamilies[c.ChestIndex].Contains(family);
+            bool isNeutral = IsUnnamedOrMixed(c.Name);
+            bool isOtherSeededEmpty = c.OccupiedSlots == 0 && c.NameCategories.Count == 0 && seededEmptyChestIndices.Contains(c.ChestIndex) && !sameFam;
+
+            if (sameFam && free >= demand && free > bestSameFamFitsFree)
+            {
+                bestSameFamFits = c;
+                bestSameFamFitsFree = free;
+            }
+            if (sameFam && free > 0 && free > bestSameFamAnyFree)
+            {
+                bestSameFamAny = c;
+                bestSameFamAnyFree = free;
+            }
+            if (!isOtherSeededEmpty && free > 0)
+            {
+                if (free > bestAnyFreeScore || (free == bestAnyFreeScore && isNeutral && !bestAnyIsNeutral))
+                {
+                    bestAnyFree = c;
+                    bestAnyFreeScore = free;
+                    bestAnyIsNeutral = isNeutral;
+                }
+            }
+            if (free > fallbackFree)
+            {
+                fallback = c;
+                fallbackFree = free;
+            }
+        }
+
+        return bestSameFamFits ?? bestSameFamAny ?? bestAnyFree ?? fallback;
+    }
+
+    static bool IsUnnamedOrMixed(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return true;
+        string normalized = ChestNameParser.Normalize(name);
+        return normalized is "misto" or "mixed";
+    }
+
+    static bool ChestMatchesStorageFamily(DepositChestSnapshot chest, StorageFamily family)
+    {
+        foreach (ItemCategory cat in chest.ExistingCategories)
+        {
+            if (ItemClassifier.GetStorageFamily(cat) == family)
+                return true;
+        }
+        foreach (ItemCategory cat in chest.NameCategories)
+        {
+            if (ItemClassifier.GetStorageFamily(cat) == family)
+                return true;
+        }
+        return false;
+    }
+
     public static List<DepositDecision> RankDepositTargets(
         in ItemFacts item,
         IReadOnlyList<DepositChestSnapshot> chests,
@@ -727,8 +989,21 @@ public static class SortEngine
         bool byMatchingItem,
         bool byDominantCategory)
     {
-        var results = new List<(DepositDecision Decision, int Priority, int OriginalOrder)>();
+        return RankDepositTargets(in item, chests, byChestName, byMatchingItem, byDominantCategory, fillEmptyChests: false, categorySeeds: null);
+    }
+
+    public static List<DepositDecision> RankDepositTargets(
+        in ItemFacts item,
+        IReadOnlyList<DepositChestSnapshot> chests,
+        bool byChestName,
+        bool byMatchingItem,
+        bool byDominantCategory,
+        bool fillEmptyChests,
+        IReadOnlyDictionary<ItemCategory, int>? categorySeeds = null)
+    {
+        var results = new List<(DepositDecision Decision, int Priority, int EmptySlots, int OriginalOrder)>();
         ItemCategory category = ItemClassifier.Classify(in item);
+        StorageFamily family = ItemClassifier.GetStorageFamily(category);
 
         for (int i = 0; i < chests.Count; i++)
         {
@@ -744,26 +1019,49 @@ public static class SortEngine
                                                   (item.MaxStack > 1 && chest.ExistingTypes.Contains(item.Type)));
             bool matchedDom = byDominantCategory && chest.DominantCategory == category;
 
-            if (!matchedName && !matchedItem && !matchedDom)
-                continue;
-
-            // Priority: Name Tag (0..1) > Matching Item (2..3) > Dominant Category (4..5)
-            // Within each tier, chests that already have a partial stack of this exact item go first.
             int priority;
             if (matchedName)
+            {
                 priority = matchedItem ? 0 : 1;
+            }
             else if (matchedItem)
+            {
                 priority = hasPartialSpace ? 2 : 3;
-            else
+            }
+            else if (matchedDom)
+            {
                 priority = hasPartialSpace ? 4 : 5;
+            }
+            else if (fillEmptyChests && chest.EmptySlots > 0 && chest.IsAutoOrUnnamed)
+            {
+                if (categorySeeds != null && categorySeeds.TryGetValue(category, out int seededChest) && chest.ChestIndex == seededChest)
+                    priority = 6;
+                else if (chest.OccupiedSlots == 0 && chest.NameCategories.Count == 0)
+                    priority = 7;
+                else if (ChestMatchesStorageFamily(chest, family))
+                    priority = 8;
+                else if (IsUnnamedOrMixed(chest.Name))
+                    priority = 9;
+                else
+                    priority = 10;
+            }
+            else
+            {
+                continue;
+            }
 
-            results.Add((new DepositDecision(chest.ChestIndex, matchedName, matchedItem, matchedDom), priority, i));
+            results.Add((new DepositDecision(chest.ChestIndex, matchedName, matchedItem, matchedDom), priority, chest.EmptySlots, i));
         }
 
         results.Sort((a, b) =>
         {
             int p = a.Priority.CompareTo(b.Priority);
             if (p != 0) return p;
+            if (a.Priority >= 9)
+            {
+                int e = b.EmptySlots.CompareTo(a.EmptySlots);
+                if (e != 0) return e;
+            }
             return a.OriginalOrder.CompareTo(b.OriginalOrder);
         });
 

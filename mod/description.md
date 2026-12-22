@@ -6,11 +6,12 @@ Cansado de perder tempo arrumando baús no Terraria Mobile? Este mod organiza se
 
 - **Auto-ordenação ao abrir e fechar:** abre um baú bagunçado e ele já aparece em ordem (e se reorganiza ao fechar).
 - **Nomeação automática inteligente:** dá nome aos baús sem nome conforme o conteúdo (ex.: `Minérios`, `Poções`, `Minérios e Blocos`, `Misto`), no idioma do jogo (PT-BR/EN), com limite de 29 caracteres. Atualiza apenas nomes gerados pelo mod e protege nomes personalizados e baús com `#ignore`.
-- **Depósito Inteligente:** envia itens soltos da mochila (slots 10–49) para os baús próximos certos, seguindo esta prioridade:
+- **Depósito Inteligente (inclusive em baús vazios):** envia itens soltos da mochila (slots 10–49) para os baús próximos certos, seguindo esta prioridade:
   1. **Tag no nome do baú** (ex.: `Minérios`, `Poções`, `Armas`, `Blocos`, `Potions`, `Ores` — aceita com ou sem acento e múltiplas categorias no mesmo nome, como `Minérios e Barras`).
   2. **Baú que já contém o mesmo item** (empilha primeiro nos stacks parciais).
-  3. **Categoria dominante** do baú (opcional nas configurações).
-- **Organizar a sala + Consolidar pilhas:** junta stacks espalhados do mesmo item entre os baús próximos e ordena tudo de uma vez.
+  3. **Categoria dominante** do baú.
+  4. **Baús vazios ou da mesma família** — mesmo no início do jogo com baús vazios e sem nome, agrupa itens por família (`Combate`, `Consumíveis`, `Minérios/Materiais`, `Blocos/Móveis`) e nunca polui baús com nome personalizado ou `#ignore`.
+- **Botão `Sala` completo:** com um único toque, guarda os itens soltos da mochila nos baús próximos, consolida pilhas espalhadas, ordena e nomeia todos os baús automaticamente.
 - **Proteção total dos seus itens:**
   - Nunca mexe na **barra rápida (hotbar)**, **moedas** nem **munição** ao organizar ou depositar.
   - Respeita **itens favoritados** (ficam exatamente no mesmo slot).
@@ -21,10 +22,10 @@ Cansado de perder tempo arrumando baús no Terraria Mobile? Este mod organiza se
 
 ## Comandos (`/org`)
 
-- `/org` ou `/org sala` — organiza e nomeia todos os baús próximos
+- `/org` ou `/org sala` — guarda a mochila nos baús próximos, consolida, ordena e nomeia tudo
 - `/org bau` — organiza o baú ou banco aberto
 - `/org mochila` — organiza a mochila (slots 10–49)
-- `/org depositar` — depósito inteligente da mochila para os baús próximos
+- `/org depositar` — depósito inteligente da mochila para os baús próximos (inclusive vazios)
 - `/org consolidar` — junta pilhas divididas entre baús próximos e ordena tudo
 - `/org nomear [forcar]` — nomeia baús próximos pelo conteúdo (`forcar` sobrescreve nomes manuais)
 - `/org menu [mostrar|ocultar]` — mostra ou oculta a extensão no menu Ferramentas/Quick Stack
