@@ -74,12 +74,8 @@
         "Tooltip": "Distância máxima em blocos para buscar baús na sala."
       },
       "ShowFloatingBar": {
-        "Label": "Mostrar barra flutuante",
-        "Tooltip": "Exibe a barra compacta arrastável quando o inventário estiver aberto."
-      },
-      "FloatingBarPosition": {
-        "Label": "Posição da barra flutuante",
-        "Tooltip": "Posição inicial da barra flutuante na tela (arraste para mover livremente)."
+        "Label": "Extensão no menu Ferramentas/Quick Stack",
+        "Tooltip": "Exibe os botões compactos do organizador apenas quando você abre o menu nativo de Ferramentas/Quick Stack no inventário."
       },
       "PlaySounds": {
         "Label": "Efeitos sonoros",
@@ -114,18 +110,21 @@
     }
   },
   "UI": {
+    "ExtensionTitle": "Organizador",
     "BtnOrganize": "Organizar",
     "BtnDeposit": "Depositar",
-    "BtnRoom": "Sala"
+    "BtnRoom": "Sala",
+    "BtnName": "Nomear",
+    "BtnHide": "Ocultar"
   },
   "Commands": {
     "OrganizeCommand": {
-      "Usage": "/org [sala|bau|mochila|depositar|consolidar|nomear|tags|ajuda]",
+      "Usage": "/org [sala|bau|mochila|depositar|consolidar|nomear|menu|tags|ajuda]",
       "Description": "Organiza/nomeia baús, bancos e mochila ou faz depósito inteligente."
     }
   },
   "Messages": {
-    "Loaded": "[AutoChestOrganizer] Mod carregado! Use /org ajuda ou abra o inventário.",
+    "Loaded": "[AutoChestOrganizer] Mod carregado! Use /org ajuda ou abra Ferramentas/Quick Stack no inventário.",
     "ContainerSorted": "[Org] Recipiente organizado.",
     "ContainerSortedNamed": "[Org] Recipiente organizado e nomeado como \"{0}\".",
     "ContainerNamed": "[Org] Baú nomeado como \"{0}\".",
@@ -143,13 +142,15 @@
     "ChestsNamedNone": "[Org] Nenhum baú próximo precisou ser renomeado.",
     "RoomNone": "[Org] Nenhum baú próximo precisou de mudanças.",
     "NoNearbyChests": "[Org] Nenhum baú desbloqueado encontrado no raio de {0} blocos.",
+    "MenuShown": "[Org] Extensão ativada no menu Ferramentas/Quick Stack do inventário.",
+    "MenuHidden": "[Org] Extensão ocultada. Use /org menu ou Configurações do Mod para exibir novamente.",
     "MultiplayerClientNotice": "[Org] No multiplayer como cliente, apenas o baú aberto, bancos e mochila podem ser organizados (o servidor guarda os baús fechados).",
     "MultiplayerDepositNotice": "[Org] No multiplayer como cliente, abra um baú para depositar nele (baús fechados ficam no servidor).",
     "MultiplayerRenameNotice": "[Org] No multiplayer como cliente, abra um baú para nomeá-lo (baús fechados ficam no servidor).",
     "TagsHeader": "[Org] Tags aceitas no nome do baú (com ou sem acento):",
     "TagsIgnore": "[Org] Proteção: adicione #ignore, !ignore, #lock, !trancar ou #fixo para ignorar o baú.",
     "HelpHeader": "[Org] Comandos disponíveis:",
-    "HelpLines": " /org ou /org sala — organiza e nomeia todos os baús próximos\n /org bau — organiza o baú ou banco aberto\n /org mochila — organiza a mochila (slots 10–49)\n /org depositar — depósito inteligente da mochila para baús\n /org consolidar — consolida pilhas entre baús e ordena tudo\n /org nomear [forcar] — nomeia baús próximos pelo conteúdo\n /org tags — mostra as tags de categoria para nomes de baú",
+    "HelpLines": " /org ou /org sala — organiza e nomeia todos os baús próximos\n /org bau — organiza o baú ou banco aberto\n /org mochila — organiza a mochila (slots 10–49)\n /org depositar — depósito inteligente da mochila para baús\n /org consolidar — consolida pilhas entre baús e ordena tudo\n /org nomear [forcar] — nomeia baús próximos pelo conteúdo\n /org menu [mostrar|ocultar] — mostra ou oculta a extensão no menu Ferramentas/Quick Stack\n /org tags — mostra as tags de categoria para nomes de baú",
     "ActionError": "[Org] Erro ao organizar: {0}"
   }
 }

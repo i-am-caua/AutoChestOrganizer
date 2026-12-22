@@ -70,6 +70,32 @@ public class OrganizeCommand : ModCommand
                 system.RunNameNearbyAction(caller.Player, forceRename);
                 break;
 
+            case "menu":
+            case "barra":
+            case "ui":
+            case "painel":
+            case "panel":
+            case "extensao":
+                string modeArg = args.Length > 1 ? ChestNameParser.Normalize(args[1]) : "";
+                bool? explicitState = modeArg switch
+                {
+                    "mostrar" or "show" or "on" or "ativar" => true,
+                    "ocultar" or "hide" or "off" or "desativar" => false,
+                    _ => null
+                };
+                system.ToggleExtensionVisible(explicitState);
+                break;
+
+            case "ocultar":
+            case "hide":
+                system.SetExtensionVisible(false, notify: true);
+                break;
+
+            case "mostrar":
+            case "show":
+                system.SetExtensionVisible(true, notify: true);
+                break;
+
             case "tags":
             case "tag":
             case "nomes":

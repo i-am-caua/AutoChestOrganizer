@@ -16,8 +16,8 @@ Cansado de perder tempo arrumando baús no Terraria Mobile? Este mod organiza se
   - Respeita **itens favoritados** (ficam exatamente no mesmo slot).
   - Respeita **prefixos**, **ModItems** (`GetItem`/`SetItem` preservando dados salvos) e limite `short.MaxValue` dos baús do mundo.
   - Renomeie qualquer baú com `#ignore` ou `!trancar` para que o mod nunca mexa nele.
-- **Feito para Mobile:** barra flutuante compacta e arrastável quando o inventário está aberto (`Organizar`, `Depositar`, `Sala`) + 3 botões nativos vinculáveis nos Controles Touch.
-- **Configuração completa (`ModConfig`):** altere modo de ordenação (`Categoria`, `Raridade`, `Valor`, `Nome`, `ID`), direção, auto-nomeação, auto-depósito periódico, raio de busca, posição da barra e sons.
+- **Feito para Mobile:** extensão compacta acoplada ao menu nativo de **Ferramentas/Quick Stack** do inventário (fica 100% oculta até você abrir esse menu), com `Organizar`, `Depositar`, `Sala`, `Nomear` e botão `Ocultar`, além de 3 botões nativos vinculáveis nos Controles Touch.
+- **Configuração completa (`ModConfig`):** altere modo de ordenação (`Categoria`, `Raridade`, `Valor`, `Nome`, `ID`), direção, auto-nomeação, auto-depósito periódico, raio, visibilidade da extensão e sons.
 
 ## Comandos (`/org`)
 
@@ -27,6 +27,7 @@ Cansado de perder tempo arrumando baús no Terraria Mobile? Este mod organiza se
 - `/org depositar` — depósito inteligente da mochila para os baús próximos
 - `/org consolidar` — junta pilhas divididas entre baús próximos e ordena tudo
 - `/org nomear [forcar]` — nomeia baús próximos pelo conteúdo (`forcar` sobrescreve nomes manuais)
+- `/org menu [mostrar|ocultar]` — mostra ou oculta a extensão no menu Ferramentas/Quick Stack
 - `/org tags` — lista as tags de categoria aceitas no nome dos baús
 - `/org ajuda` — mostra a lista de comandos
 
@@ -39,4 +40,4 @@ Cansado de perder tempo arrumando baús no Terraria Mobile? Este mod organiza se
 
 ## English Overview
 
-Automatically sorts, names, and organizes chests, personal banks (Piggy Bank, Safe, Defender's Forge, Void Vault), and player backpack slots (10–49) in Terraria Mobile via Bunny Loader (`blVersion: 3`). Includes auto-sort on open/close, automatic chest naming, smart deposit by chest name tags (EN & PT-BR), matching items, or dominant category, cross-chest stack consolidation, `#ignore` protection, favorite preservation, a draggable mobile toolbar, native touch buttons, `ModConfig` settings, and `/org` chat commands.
+Automatically sorts, names, and organizes chests, personal banks (Piggy Bank, Safe, Defender's Forge, Void Vault), and player backpack slots (10–49) in Terraria Mobile via Bunny Loader (`blVersion: 3`). Includes auto-sort on open/close, automatic chest naming, smart deposit by chest name tags (EN & PT-BR), matching items, or dominant category, cross-chest stack consolidation, `#ignore` protection, favorite preservation, a compact extension docked to the native Tools/Quick Stack popup (with 1-tap Hide), native touch buttons, `ModConfig` settings, and `/org` chat commands.

@@ -70,9 +70,6 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(true)]
     public bool ShowFloatingBar = true;
 
-    [DefaultValue(FloatingBarPosition.TopCenter)]
-    public FloatingBarPosition FloatingBarPosition;
-
     [DefaultValue(true)]
     public bool PlaySounds = true;
 

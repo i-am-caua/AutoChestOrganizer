@@ -74,12 +74,8 @@
         "Tooltip": "Maximum distance in tiles when scanning for nearby chests."
       },
       "ShowFloatingBar": {
-        "Label": "Show floating toolbar",
-        "Tooltip": "Shows the compact draggable toolbar while inventory is open."
-      },
-      "FloatingBarPosition": {
-        "Label": "Floating toolbar position",
-        "Tooltip": "Default toolbar anchor on screen (drag anytime to move it)."
+        "Label": "Tools/Quick Stack menu extension",
+        "Tooltip": "Shows the compact organizer buttons only when you open the native Tools/Quick Stack popup in your inventory."
       },
       "PlaySounds": {
         "Label": "Play sounds",
@@ -114,18 +110,21 @@
     }
   },
   "UI": {
+    "ExtensionTitle": "Organizer",
     "BtnOrganize": "Sort",
     "BtnDeposit": "Deposit",
-    "BtnRoom": "Room"
+    "BtnRoom": "Room",
+    "BtnName": "Name",
+    "BtnHide": "Hide"
   },
   "Commands": {
     "OrganizeCommand": {
-      "Usage": "/org [room|chest|inv|deposit|consolidate|rename|tags|help]",
+      "Usage": "/org [room|chest|inv|deposit|consolidate|rename|menu|tags|help]",
       "Description": "Organizes/names chests, banks, and backpack or runs smart deposit."
     }
   },
   "Messages": {
-    "Loaded": "[AutoChestOrganizer] Loaded! Use /org help or open your inventory.",
+    "Loaded": "[AutoChestOrganizer] Loaded! Use /org help or open Tools/Quick Stack in your inventory.",
     "ContainerSorted": "[Org] Container sorted.",
     "ContainerSortedNamed": "[Org] Container sorted and named \"{0}\".",
     "ContainerNamed": "[Org] Chest named \"{0}\".",
@@ -143,13 +142,15 @@
     "ChestsNamedNone": "[Org] No nearby chests needed renaming.",
     "RoomNone": "[Org] No nearby chests needed changes.",
     "NoNearbyChests": "[Org] No unlocked chests found within {0} tiles.",
+    "MenuShown": "[Org] Extension enabled inside the inventory Tools/Quick Stack menu.",
+    "MenuHidden": "[Org] Extension hidden. Use /org menu or Mod Config to show it again.",
     "MultiplayerClientNotice": "[Org] As a multiplayer client, only the open chest, personal banks, and backpack can be sorted (closed chests belong to the server).",
     "MultiplayerDepositNotice": "[Org] As a multiplayer client, open a chest to deposit into it (closed chests belong to the server).",
     "MultiplayerRenameNotice": "[Org] As a multiplayer client, open a chest to rename it (closed chests belong to the server).",
     "TagsHeader": "[Org] Supported chest name tags (accents optional):",
     "TagsIgnore": "[Org] Protection: add #ignore, !ignore, #lock, !trancar, or #fixo to skip a chest.",
     "HelpHeader": "[Org] Available commands:",
-    "HelpLines": " /org or /org room — organize and name all nearby chests\n /org chest — organize the open chest or bank\n /org inv — sort backpack slots 10–49\n /org deposit — smart deposit backpack to nearby chests\n /org consolidate — merge split stacks across chests & sort all\n /org rename [force] — auto-name nearby chests by contents\n /org tags — list supported chest name category tags",
+    "HelpLines": " /org or /org room — organize and name all nearby chests\n /org chest — organize the open chest or bank\n /org inv — sort backpack slots 10–49\n /org deposit — smart deposit backpack to nearby chests\n /org consolidate — merge split stacks across chests & sort all\n /org rename [force] — auto-name nearby chests by contents\n /org menu [show|hide] — show or hide the Tools/Quick Stack menu extension\n /org tags — list supported chest name category tags",
     "ActionError": "[Org] Organize error: {0}"
   }
 }

@@ -15,12 +15,40 @@ public enum SortMode
     ItemID = 4
 }
 
-public enum FloatingBarPosition
+public static class ToolsDockLayout
 {
-    TopCenter = 0,
-    TopRight = 1,
-    BottomCenter = 2,
-    BottomLeft = 3
+    public const float Margin = 4f;
+    public const float Gap = 6f;
+
+    public static (float X, float Y) ComputeAnchor(
+        int regionX,
+        int regionY,
+        int regionWidth,
+        int regionHeight,
+        float panelWidth,
+        float panelHeight,
+        float screenWidth,
+        float screenHeight)
+    {
+        float sw = Math.Max(panelWidth + Margin * 2f, screenWidth);
+        float sh = Math.Max(panelHeight + Margin * 2f, screenHeight);
+        float maxX = Math.Max(Margin, sw - panelWidth - Margin);
+        float maxY = Math.Max(Margin, sh - panelHeight - Margin);
+
+        float belowY = regionY + regionHeight + Gap;
+        if (belowY + panelHeight <= sh - Margin)
+            return (Math.Clamp(regionX, Margin, maxX), Math.Clamp(belowY, Margin, maxY));
+
+        float aboveY = regionY - panelHeight - Gap;
+        if (aboveY >= Margin)
+            return (Math.Clamp(regionX, Margin, maxX), Math.Clamp(aboveY, Margin, maxY));
+
+        float rightX = regionX + regionWidth + Gap;
+        if (rightX + panelWidth <= sw - Margin)
+            return (Math.Clamp(rightX, Margin, maxX), Math.Clamp(regionY, Margin, maxY));
+
+        return (Math.Clamp(regionX, Margin, maxX), Math.Clamp(belowY, Margin, maxY));
+    }
 }
 
 public enum ItemCategory

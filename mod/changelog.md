@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — 2026-12-22
+
+- **Extensão compacta no menu nativo Ferramentas/Quick Stack:** a barra flutuante fixa foi substituída por um painel compacto (`186 × 92 px`) que fica **100% oculto** no inventário normal e aparece apenas quando você abre o menu nativo de Ferramentas/Quick Stack (`GUIBuilderAccToggles`).
+- **Ações rápidas + botão `Ocultar`:** grade 2×2 com `Organizar`, `Depositar`, `Sala` e `Nomear`, além do botão `Ocultar` no cabeçalho (salva a preferência automaticamente no `ModConfig`).
+- **Novo comando `/org menu [mostrar|ocultar]`** (também aceita `/org ocultar` e `/org mostrar`) para ocultar ou reexibir a extensão rapidamente pelo chat.
+- Removida a opção obsoleta `FloatingBarPosition`; posicionamento automático com inversão/limite para não sair da tela.
+
 ## 1.1.1 — 2026-12-22
 
 - **Correção de compilação (`CS1501`):** substituídas todas as 7 chamadas `Item.TurnToAir(true)` (assinatura do tModLoader de PC) por `Item.TurnToAir()` sem argumentos (compatível com Terraria Mobile / Bunny Loader), limpando `favorited = false` via helper `ClearToAir`.

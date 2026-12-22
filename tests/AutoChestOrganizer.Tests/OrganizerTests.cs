@@ -27,6 +27,7 @@ internal static class Program
         Test("ChestNamer two-category names fit MaxChestNameLength and round-trip both tags", TestChestNamerTwoCategories);
         Test("ChestNamer handles mixed, empty, and coins-only chests", TestChestNamerMixedAndEdgeCases);
         Test("ChestNamer.CanRenameChest protects custom and ignored names", TestChestNamerProtection);
+        Test("ToolsDockLayout anchors below, flips above/right, and clamps to screen", TestToolsDockLayout);
 
         Console.WriteLine($"Tests completed: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
@@ -535,5 +536,28 @@ internal static class Program
         Assert(!ChestNamer.CanRenameChest("Baú #ignore", updateAutoNamed: true, force: true), "#ignore ALWAYS protected");
         Assert(!ChestNamer.CanRenameChest("!trancar", updateAutoNamed: true, force: true), "!trancar ALWAYS protected");
         Assert(!ChestNamer.CanRenameChest("Minérios e Blocos #fixo", updateAutoNamed: true, force: true), "#fixo ALWAYS protected");
+    }
+
+    static void TestToolsDockLayout()
+    {
+        // Standard below placement.
+        var (x1, y1) = ToolsDockLayout.ComputeAnchor(100, 120, 160, 44, 186f, 92f, 1280f, 720f);
+        AssertEqual(100f, x1, "Below X aligns to region X");
+        AssertEqual(170f, y1, "Below Y = regionBottom + gap");
+
+        // Near bottom edge: flips above.
+        var (x2, y2) = ToolsDockLayout.ComputeAnchor(100, 620, 160, 44, 186f, 92f, 1280f, 720f);
+        AssertEqual(100f, x2, "Above X aligns to region X");
+        AssertEqual(522f, y2, "Above Y = regionY - panelHeight - gap");
+
+        // Tall region spanning vertically so neither below nor above fits: falls back to right.
+        var (x3, y3) = ToolsDockLayout.ComputeAnchor(100, 50, 160, 220, 186f, 92f, 800f, 300f);
+        AssertEqual(266f, x3, "Right fallback X = regionRight + gap");
+        AssertEqual(50f, y3, "Right fallback Y aligns to region Y");
+
+        // Near right edge and narrow/short screen: clamps inside screen margins.
+        var (x4, y4) = ToolsDockLayout.ComputeAnchor(750, 40, 120, 40, 186f, 92f, 800f, 300f);
+        AssertEqual(800f - 186f - ToolsDockLayout.Margin, x4, "Right-edge X clamped inside screen");
+        AssertEqual(86f, y4, "Clamped Y sits below region");
     }
 }

@@ -26,8 +26,29 @@ public class AutoChestSystem : ModSystem
     OrganizerBarState? barState;
     GameInterfaceLayer? barLayer;
     uint lastActionTick;
+    bool toolsOpen;
+    bool lastToolsRegionValid;
+    Rectangle toolsRegion;
+    uint lastToolsOpenTick;
+    uint touchHoldUntilTick;
+    bool wasExtensionVisible;
 
     static AutoChestConfig Config => AutoChestConfig.Instance ?? new AutoChestConfig();
+
+    bool IsToolsFresh => toolsOpen && (Main.GameUpdateCount - lastToolsOpenTick <= 6);
+
+    bool IsHoldingTouch =>
+        (barUI != null && barUI.MouseCaptured()) ||
+        (touchHoldUntilTick != 0 && Main.GameUpdateCount <= touchHoldUntilTick);
+
+    bool ShouldShowExtension =>
+        barUI != null &&
+        barState != null &&
+        !Main.gameMenu &&
+        Main.playerInventory &&
+        Config.ShowFloatingBar &&
+        lastToolsRegionValid &&
+        (IsToolsFresh || IsHoldingTouch);
 
     public override void Load()
     {
@@ -41,6 +62,8 @@ public class AutoChestSystem : ModSystem
 
         SortInventoryButton = TouchButtonLoader.RegisterButton(Mod, "SortInventory");
         SortInventoryButton.OnPress = player => RunInventoryAction(player);
+
+        On_GUIBuilderAccToggles.Draw += OnBuilderToolsDraw;
     }
 
     public override void PostSetupContent()
@@ -53,6 +76,11 @@ public class AutoChestSystem : ModSystem
 
     public override void Unload()
     {
+        On_GUIBuilderAccToggles.Draw -= OnBuilderToolsDraw;
+        toolsOpen = false;
+        lastToolsRegionValid = false;
+        touchHoldUntilTick = 0;
+        wasExtensionVisible = false;
         barUI?.SetState(null);
         barUI = null;
         barState = null;
@@ -63,31 +91,139 @@ public class AutoChestSystem : ModSystem
         Instance = null!;
     }
 
+    void OnBuilderToolsDraw(On_GUIBuilderAccToggles.orig_Draw orig, GUIBuilderAccToggles self)
+    {
+        bool wasOpen = !self.IsNull && self.Enabled;
+        Rectangle preRegion = wasOpen ? self.GetRegion() : default;
+
+        orig(self);
+
+        try
+        {
+            if (Main.gameMenu || !Main.playerInventory || self.IsNull)
+            {
+                toolsOpen = false;
+                touchHoldUntilTick = 0;
+                return;
+            }
+
+            if (self.Enabled)
+            {
+                Rectangle region = self.GetRegion();
+                if (region.Width > 0 && region.Height > 0)
+                {
+                    toolsRegion = region;
+                    lastToolsRegionValid = true;
+                    lastToolsOpenTick = Main.GameUpdateCount;
+                    toolsOpen = true;
+                }
+                return;
+            }
+
+            if (wasOpen && barState != null && barState.ContainsScreenPoint(Main.mouseX, Main.mouseY))
+            {
+                if (preRegion.Width > 0 && preRegion.Height > 0)
+                {
+                    toolsRegion = preRegion;
+                    lastToolsRegionValid = true;
+                }
+                touchHoldUntilTick = Main.GameUpdateCount + 30;
+            }
+
+            toolsOpen = false;
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Error($"Tools dock hook failed: {ex}");
+        }
+    }
+
+    public void ClearTouchHold()
+    {
+        touchHoldUntilTick = 0;
+    }
+
+    public void SetExtensionVisible(bool visible, bool notify)
+    {
+        AutoChestConfig? cfg = AutoChestConfig.Instance;
+        if (cfg != null)
+        {
+            cfg.ShowFloatingBar = visible;
+            try
+            {
+                cfg.SaveChanges(silent: true);
+            }
+            catch
+            {
+                // Ignore persistence errors so toggling still applies immediately in session.
+            }
+        }
+
+        if (!visible)
+        {
+            toolsOpen = false;
+            touchHoldUntilTick = 0;
+            barUI?.ResetLasts();
+            wasExtensionVisible = false;
+        }
+
+        if (notify)
+        {
+            PlayCue(Config, SoundID.MenuTick);
+            Color color = visible ? new Color(130, 240, 170) : new Color(255, 210, 120);
+            string msg = visible ? Text("MenuShown") : Text("MenuHidden");
+            Main.NewText(msg, color.R, color.G, color.B);
+        }
+    }
+
+    public void ToggleExtensionVisible(bool? explicitState = null)
+    {
+        bool target = explicitState ?? !Config.ShowFloatingBar;
+        SetExtensionVisible(target, notify: true);
+    }
+
     public override void UpdateUI(GameTime gameTime)
     {
-        if (barUI == null || barState == null)
+        if (!ShouldShowExtension)
+        {
+            if (wasExtensionVisible)
+            {
+                barUI?.ResetLasts();
+                wasExtensionVisible = false;
+            }
+            if (Main.gameMenu || !Main.playerInventory)
+            {
+                toolsOpen = false;
+                touchHoldUntilTick = 0;
+            }
             return;
+        }
 
-        if (Main.gameMenu || !Main.playerInventory || !Config.ShowFloatingBar)
-            return;
-
-        if (barUI.CurrentState == null)
+        wasExtensionVisible = true;
+        if (barUI!.CurrentState == null)
             barUI.SetState(barState);
 
+        barState!.SyncAnchor(toolsRegion);
         barUI.Update(gameTime);
+
+        if (!IsToolsFresh && !barUI.MouseCaptured() && !Main.mouseLeft)
+            touchHoldUntilTick = 0;
     }
 
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
     {
-        if (barUI == null || Main.gameMenu || !Main.playerInventory || !Config.ShowFloatingBar)
+        if (!ShouldShowExtension)
             return;
 
         barLayer ??= new LegacyGameInterfaceLayer(
             "AutoChestOrganizer: Bar",
             delegate
             {
-                if (barUI?.CurrentState != null && !Main.gameMenu && Main.playerInventory && Config.ShowFloatingBar)
+                if (ShouldShowExtension && barUI?.CurrentState != null)
+                {
+                    barState?.SyncAnchor(toolsRegion);
                     barUI.Draw(Main.spriteBatch, default);
+                }
                 return true;
             },
             InterfaceScaleType.UI);

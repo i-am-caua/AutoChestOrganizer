@@ -13,39 +13,61 @@ using Terraria.UI;
 namespace AutoChestOrganizerMod.Common.UI;
 
 /// <summary>
-/// Compact draggable toolbar shown on mobile while the inventory is open.
+/// Compact organizer extension docked to Terraria Mobile's native Tools / Quick Stack menu.
 /// </summary>
 public class OrganizerBarState : UIState
 {
-    const float BarWidth = 318f;
-    const float BarHeight = 46f;
-    const float ButtonWidth = 94f;
-    const float ButtonHeight = 32f;
-    const float ButtonGap = 6f;
+    public const float PanelWidth = 186f;
+    public const float PanelHeight = 92f;
     const float SidePadding = 6f;
+    const float ButtonWidth = 84f;
+    const float ButtonHeight = 27f;
+    const float ButtonGapX = 6f;
+    const float ButtonGapY = 4f;
+    const float HideButtonWidth = 58f;
+    const float HideButtonHeight = 20f;
 
-    DraggableBarPanel bar = null!;
-    BarActionButton btnOrganize = null!;
-    BarActionButton btnDeposit = null!;
-    BarActionButton btnRoom = null!;
-    FloatingBarPosition? appliedAnchor;
+    OrganizerExtensionPanel panel = null!;
+    Rectangle lastAnchor;
     int lastScreenW;
     int lastScreenH;
+    bool hasAnchor;
 
     public override void OnInitialize()
     {
-        bar = new DraggableBarPanel();
-        bar.SetPadding(0f);
-        bar.Width.Set(BarWidth, 0f);
-        bar.Height.Set(BarHeight, 0f);
-        bar.BackgroundColor = new Color(28, 40, 74, 224);
-        bar.BorderColor = new Color(118, 152, 220, 255);
-        Append(bar);
+        panel = new OrganizerExtensionPanel();
+        panel.SetPadding(0f);
+        panel.Width.Set(PanelWidth, 0f);
+        panel.Height.Set(PanelHeight, 0f);
+        panel.BackgroundColor = new Color(24, 34, 66, 232);
+        panel.BorderColor = new Color(118, 152, 220, 255);
+        Append(panel);
 
-        float x = SidePadding + 8f; // Small grip margin on the left for easy dragging.
-        float y = (BarHeight - ButtonHeight) * 0.5f;
+        var title = new UIText(AutoChestSystem.UIText("ExtensionTitle"), 0.68f)
+        {
+            IgnoresMouseInteraction = true
+        };
+        title.Left.Set(8f, 0f);
+        title.Top.Set(6f, 0f);
+        panel.Append(title);
 
-        btnOrganize = new BarActionButton(
+        var btnHide = new BarActionButton(
+            AutoChestSystem.UIText("BtnHide"),
+            HideButtonWidth,
+            HideButtonHeight,
+            new Color(132, 48, 58, 235),
+            () => AutoChestSystem.Instance?.SetExtensionVisible(false, notify: true),
+            textScale: 0.62f);
+        btnHide.Left.Set(PanelWidth - SidePadding - HideButtonWidth, 0f);
+        btnHide.Top.Set(4f, 0f);
+        panel.Append(btnHide);
+
+        float col1X = SidePadding;
+        float col2X = SidePadding + ButtonWidth + ButtonGapX;
+        float row1Y = 30f;
+        float row2Y = row1Y + ButtonHeight + ButtonGapY;
+
+        var btnOrganize = new BarActionButton(
             AutoChestSystem.UIText("BtnOrganize"),
             ButtonWidth,
             ButtonHeight,
@@ -57,132 +79,92 @@ public class OrganizerBarState : UIState
                     AutoChestSystem.Instance?.RunOpenContainerAction(p);
                 else
                     AutoChestSystem.Instance?.RunInventoryAction(p);
-            });
-        btnOrganize.Left.Set(x, 0f);
-        btnOrganize.Top.Set(y, 0f);
-        bar.Append(btnOrganize);
+            },
+            textScale: 0.72f);
+        btnOrganize.Left.Set(col1X, 0f);
+        btnOrganize.Top.Set(row1Y, 0f);
+        panel.Append(btnOrganize);
 
-        x += ButtonWidth + ButtonGap;
-        btnDeposit = new BarActionButton(
+        var btnDeposit = new BarActionButton(
             AutoChestSystem.UIText("BtnDeposit"),
             ButtonWidth,
             ButtonHeight,
             new Color(44, 118, 148, 235),
-            () => AutoChestSystem.Instance?.RunDepositAction(Main.LocalPlayer, silent: false));
-        btnDeposit.Left.Set(x, 0f);
-        btnDeposit.Top.Set(y, 0f);
-        bar.Append(btnDeposit);
+            () => AutoChestSystem.Instance?.RunDepositAction(Main.LocalPlayer, silent: false),
+            textScale: 0.72f);
+        btnDeposit.Left.Set(col2X, 0f);
+        btnDeposit.Top.Set(row1Y, 0f);
+        panel.Append(btnDeposit);
 
-        x += ButtonWidth + ButtonGap;
-        btnRoom = new BarActionButton(
+        var btnRoom = new BarActionButton(
             AutoChestSystem.UIText("BtnRoom"),
             ButtonWidth,
             ButtonHeight,
             new Color(122, 92, 42, 235),
-            () => AutoChestSystem.Instance?.RunRoomAction(Main.LocalPlayer, forceConsolidate: false));
-        btnRoom.Left.Set(x, 0f);
-        btnRoom.Top.Set(y, 0f);
-        bar.Append(btnRoom);
+            () => AutoChestSystem.Instance?.RunRoomAction(Main.LocalPlayer, forceConsolidate: false),
+            textScale: 0.72f);
+        btnRoom.Left.Set(col1X, 0f);
+        btnRoom.Top.Set(row2Y, 0f);
+        panel.Append(btnRoom);
 
-        ApplyAnchor(AutoChestConfig.Instance?.FloatingBarPosition ?? FloatingBarPosition.TopCenter);
+        var btnName = new BarActionButton(
+            AutoChestSystem.UIText("BtnName"),
+            ButtonWidth,
+            ButtonHeight,
+            new Color(66, 114, 72, 235),
+            () => AutoChestSystem.Instance?.RunNameNearbyAction(Main.LocalPlayer, force: false),
+            textScale: 0.72f);
+        btnName.Left.Set(col2X, 0f);
+        btnName.Top.Set(row2Y, 0f);
+        panel.Append(btnName);
     }
 
-    public override void Update(GameTime gameTime)
+    public void SyncAnchor(Rectangle toolsRegion)
     {
-        base.Update(gameTime);
+        if (panel == null)
+            return;
 
-        FloatingBarPosition anchor = AutoChestConfig.Instance?.FloatingBarPosition ?? FloatingBarPosition.TopCenter;
-        if (appliedAnchor != anchor || (!bar.UserMoved && (lastScreenW != Main.screenWidth || lastScreenH != Main.screenHeight)))
+        if (hasAnchor &&
+            lastAnchor.X == toolsRegion.X &&
+            lastAnchor.Y == toolsRegion.Y &&
+            lastAnchor.Width == toolsRegion.Width &&
+            lastAnchor.Height == toolsRegion.Height &&
+            lastScreenW == Main.screenWidth &&
+            lastScreenH == Main.screenHeight)
         {
-            bar.UserMoved = false;
-            ApplyAnchor(anchor);
+            return;
         }
-        else if (lastScreenW != Main.screenWidth || lastScreenH != Main.screenHeight)
-        {
-            lastScreenW = Main.screenWidth;
-            lastScreenH = Main.screenHeight;
-            bar.ClampToScreen();
-        }
-    }
 
-    void ApplyAnchor(FloatingBarPosition anchor)
-    {
-        appliedAnchor = anchor;
+        hasAnchor = true;
+        lastAnchor = toolsRegion;
         lastScreenW = Main.screenWidth;
         lastScreenH = Main.screenHeight;
 
-        float sw = Math.Max(BarWidth + 20f, Main.screenWidth);
-        float sh = Math.Max(BarHeight + 20f, Main.screenHeight);
+        var (x, y) = ToolsDockLayout.ComputeAnchor(
+            toolsRegion.X,
+            toolsRegion.Y,
+            toolsRegion.Width,
+            toolsRegion.Height,
+            PanelWidth,
+            PanelHeight,
+            Main.screenWidth,
+            Main.screenHeight);
 
-        float left;
-        float top;
-        switch (anchor)
-        {
-            case FloatingBarPosition.TopRight:
-                left = sw - BarWidth - 18f;
-                top = 74f;
-                break;
-            case FloatingBarPosition.BottomCenter:
-                left = (sw - BarWidth) * 0.5f;
-                top = sh - BarHeight - 28f;
-                break;
-            case FloatingBarPosition.BottomLeft:
-                left = 18f;
-                top = sh - BarHeight - 28f;
-                break;
-            case FloatingBarPosition.TopCenter:
-            default:
-                left = (sw - BarWidth) * 0.5f;
-                top = 18f;
-                break;
-        }
+        panel.HAlign = 0f;
+        panel.VAlign = 0f;
+        panel.Left.Set(x, 0f);
+        panel.Top.Set(y, 0f);
+        panel.Recalculate();
+    }
 
-        bar.HAlign = 0f;
-        bar.VAlign = 0f;
-        bar.Left.Set(Math.Clamp(left, 4f, sw - BarWidth - 4f), 0f);
-        bar.Top.Set(Math.Clamp(top, 4f, sh - BarHeight - 4f), 0f);
-        bar.Recalculate();
+    public bool ContainsScreenPoint(int x, int y)
+    {
+        return panel != null && panel.ContainsPoint(new Vector2(x, y));
     }
 }
 
-public class DraggableBarPanel : UIPanel
+public class OrganizerExtensionPanel : UIPanel
 {
-    const float DragThresholdSq = 64f; // 8px drag threshold so normal taps don't drag.
-
-    public bool UserMoved;
-    Vector2? dragStartMouse;
-    Vector2 dragOffset;
-    bool dragging;
-
-    public override void LeftMouseDown(UIMouseEvent evt)
-    {
-        base.LeftMouseDown(evt);
-        if (evt.Target != this)
-            return;
-
-        CalculatedStyle d = GetDimensions();
-        dragStartMouse = evt.MousePosition;
-        dragOffset = new Vector2(evt.MousePosition.X - d.X, evt.MousePosition.Y - d.Y);
-        dragging = false;
-    }
-
-    public override void LeftMouseUp(UIMouseEvent evt)
-    {
-        base.LeftMouseUp(evt);
-        dragStartMouse = null;
-        dragging = false;
-    }
-
-    public void ClampToScreen()
-    {
-        CalculatedStyle d = GetDimensions();
-        float maxW = Math.Max(0f, Main.screenWidth - d.Width - 4f);
-        float maxH = Math.Max(0f, Main.screenHeight - d.Height - 4f);
-        Left.Set(Math.Clamp(d.X, 4f, Math.Max(4f, maxW)), 0f);
-        Top.Set(Math.Clamp(d.Y, 4f, Math.Max(4f, maxH)), 0f);
-        Recalculate();
-    }
-
     public override void Update(GameTime gameTime)
     {
         base.Update(gameTime);
@@ -192,39 +174,6 @@ public class DraggableBarPanel : UIPanel
             if (!localPlayer.IsNull)
                 localPlayer.mouseInterface = true;
         }
-
-        if (dragStartMouse is not Vector2 start)
-            return;
-
-        if (!Main.mouseLeft)
-        {
-            dragStartMouse = null;
-            dragging = false;
-            return;
-        }
-
-        float dx = Main.mouseX - start.X;
-        float dy = Main.mouseY - start.Y;
-        if (!dragging && dx * dx + dy * dy > DragThresholdSq)
-            dragging = true;
-
-        if (dragging)
-        {
-            UserMoved = true;
-            MoveTo(Main.mouseX - dragOffset.X, Main.mouseY - dragOffset.Y);
-        }
-    }
-
-    void MoveTo(float x, float y)
-    {
-        CalculatedStyle d = GetDimensions();
-        float maxW = Math.Max(4f, Main.screenWidth - d.Width - 4f);
-        float maxH = Math.Max(4f, Main.screenHeight - d.Height - 4f);
-        HAlign = 0f;
-        VAlign = 0f;
-        Left.Set(Math.Clamp(x, 4f, maxW), 0f);
-        Top.Set(Math.Clamp(y, 4f, maxH), 0f);
-        Recalculate();
     }
 }
 
@@ -235,7 +184,13 @@ public class BarActionButton : UIPanel
 
     readonly Color baseBackground;
 
-    public BarActionButton(string text, float width, float height, Color backgroundColor, Action onClick)
+    public BarActionButton(
+        string text,
+        float width,
+        float height,
+        Color backgroundColor,
+        Action onClick,
+        float textScale = 0.72f)
     {
         baseBackground = backgroundColor;
         SetPadding(0f);
@@ -244,7 +199,7 @@ public class BarActionButton : UIPanel
         BackgroundColor = backgroundColor;
         BorderColor = NormalBorder;
 
-        var label = new UIText(text, 0.78f)
+        var label = new UIText(text, textScale)
         {
             HAlign = 0.5f,
             VAlign = 0.5f,
@@ -254,6 +209,7 @@ public class BarActionButton : UIPanel
 
         OnLeftClick += (_, _) =>
         {
+            AutoChestSystem.Instance?.ClearTouchHold();
             AutoChestConfig cfg = AutoChestConfig.Instance;
             if (cfg == null || cfg.PlaySounds)
                 SoundEngine.PlaySound(SoundID.MenuTick, -1, -1, 1, 0.8f, 0f);

@@ -2,7 +2,7 @@
   "uid": "8f3c6a92-4b71-4e58-9d2a-1c7e4b805f31",
   "id": "AutoChestOrganizer",
   "name": "Auto Chest Organizer",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "mod",
   "blVersion": 3,
   "category": "Utilities",
@@ -14,11 +14,11 @@
       "role": "Author"
     }
   ],
-  "summary": "Automatically organize and name chests, personal banks, and your backpack on Terraria Mobile: auto-sort on open/close, automatic chest naming, smart deposit by item or chest name tags, stack consolidation, and a draggable touch toolbar.",
+  "summary": "Automatically organize and name chests, personal banks, and your backpack on Terraria Mobile: auto-sort on open/close, automatic chest naming, smart deposit by item or chest name tags, stack consolidation, and a compact extension docked to the native Tools/Quick Stack menu.",
   "localizedNames": {
     "pt-BR": "Organizador Automático de Baús"
   },
   "localizedSummaries": {
-    "pt-BR": "Organize e nomeie baús automaticamente no Terraria Mobile: auto-ordenação ao abrir/fechar, nomeação automática inteligente, depósito por item ou nome do baú, consolidação de pilhas e barra flutuante touch."
+    "pt-BR": "Organize e nomeie baús automaticamente no Terraria Mobile: auto-ordenação ao abrir/fechar, nomeação automática inteligente, depósito por item ou nome do baú, consolidação de pilhas e extensão compacta no menu nativo de Ferramentas/Quick Stack."
   }
 }

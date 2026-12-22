@@ -10,10 +10,10 @@ Mod de organização automática de baús, bancos pessoais e mochila para **Terr
 
 ## Como instalar no celular
 
-1. Baixe o arquivo [`dist/AutoChestOrganizer-1.1.1.bl`](dist/AutoChestOrganizer-1.1.1.bl) para o seu celular Android.
+1. Baixe o arquivo [`dist/AutoChestOrganizer-1.2.0.bl`](dist/AutoChestOrganizer-1.2.0.bl) para o seu celular Android.
 2. Abra o **Bunny Loader**.
 3. Vá até a aba **Pacotes (Packages)** → toque em **Importar pacote (Import package)**.
-4. Selecione `AutoChestOrganizer-1.1.1.bl` e ative o mod.
+4. Selecione `AutoChestOrganizer-1.2.0.bl` e ative o mod.
 5. Inicie o Terraria pelo Bunny Loader.
    - Na **primeira vez**, o Bunny Loader compilará os arquivos `.cs` diretamente no celular usando Roslyn (leva alguns segundos apenas uma vez; depois o `.dll` fica em cache).
 
@@ -32,9 +32,9 @@ Mod de organização automática de baús, bancos pessoais e mochila para **Terr
   - Preserva **prefixos**, dados de **ModItems** (`GetItem`/`SetItem`) e o limite `short.MaxValue` dos baús do mundo.
   - Adicione `#ignore`, `!ignore`, `#lock`, `!trancar` ou `#fixo` ao nome de um baú para protegê-lo.
 - **Interface pensada para celular:**
-  - **Barra flutuante arrastável** ao abrir o inventário (`Organizar`, `Depositar`, `Sala`).
+  - **Extensão compacta no menu nativo Ferramentas/Quick Stack** do inventário: fica 100% oculta no inventário normal e só aparece ao abrir o popup de Ferramentas/Quick Stack (`Organizar`, `Depositar`, `Sala`, `Nomear` e botão `Ocultar`).
   - **3 botões nativos** que podem ser adicionados aos **Controles Touch** (`Organizar Baús`, `Depósito Inteligente`, `Ordenar Mochila`).
-  - **Configuração via `ModConfig`** no menu de pausa (modo de ordenação, direção, auto-nomeação, auto-depósito periódico, raio, posição da barra e sons).
+  - **Configuração via `ModConfig`** no menu de pausa (modo de ordenação, direção, auto-nomeação, auto-depósito periódico, raio, visibilidade da extensão e sons).
 
 ## Comandos (`/org`)
 
@@ -46,6 +46,7 @@ Mod de organização automática de baús, bancos pessoais e mochila para **Terr
 | `/org depositar` | Depósito inteligente da mochila para os baús próximos |
 | `/org consolidar` | Consolida pilhas divididas entre baús próximos e ordena tudo |
 | `/org nomear [forcar]` | Nomeia baús próximos pelo conteúdo (`forcar` sobrescreve nomes manuais) |
+| `/org menu [mostrar\|ocultar]` | Mostra ou oculta a extensão no menu Ferramentas/Quick Stack |
 | `/org tags` | Mostra todas as tags de categoria aceitas no nome do baú |
 | `/org ajuda` | Exibe a lista de comandos |
 
@@ -78,4 +79,4 @@ Mod de organização automática de baús, bancos pessoais e mochila para **Terr
 - `tools/generate_icon.py` — gerador do ícone pixel-art `128x128`
 - `tools/pack.py` — validador e empacotador determinístico `.bl`
 - `tests/AutoChestOrganizer.Tests/` — compilação de verificação (.NET 10 com warnings-as-errors) e testes unitários
-- `dist/AutoChestOrganizer-1.1.1.bl` — pacote pronto para importar no Bunny Loader
+- `dist/AutoChestOrganizer-1.2.0.bl` — pacote pronto para importar no Bunny Loader

@@ -57,6 +57,23 @@ namespace Microsoft.Xna.Framework
         public Vector2(float x, float y) { X = x; Y = y; }
     }
 
+    public struct Rectangle
+    {
+        public int X;
+        public int Y;
+        public int Width;
+        public int Height;
+        public int Right => X + Width;
+        public int Bottom => Y + Height;
+        public Rectangle(int x, int y, int width, int height)
+        {
+            X = x;
+            Y = y;
+            Width = width;
+            Height = height;
+        }
+    }
+
     public struct GameTime { }
 }
 
@@ -236,6 +253,8 @@ namespace Terraria.UI
     {
         public UIState? CurrentState { get; private set; }
         public void SetState(UIState? state) => CurrentState = state;
+        public bool MouseCaptured() => false;
+        public void ResetLasts() { }
         public void Update(Microsoft.Xna.Framework.GameTime time) => CurrentState?.Update(time);
         public void Draw(Microsoft.Xna.Framework.Graphics.SpriteBatch spriteBatch, Microsoft.Xna.Framework.GameTime time) { }
     }
@@ -455,9 +474,11 @@ namespace Terraria
 namespace Terraria.ModLoader.Config
 {
     public enum ConfigScope { ClientSide, ServerSide }
+    public enum ConfigSaveResult { Success, NeedsReload, Rejected, Unchanged, Failed }
     public abstract class ModConfig
     {
         public abstract ConfigScope Mode { get; }
+        public ConfigSaveResult SaveChanges(ModConfig? pendingConfig = null, Action<string, Microsoft.Xna.Framework.Graphics.Color>? status = null, bool silent = true, bool broadcast = true) => ConfigSaveResult.Success;
     }
 
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]
@@ -541,4 +562,22 @@ namespace Terraria.ModLoader
     {
         public static bool CanStack(Item destination, Item source) => true;
     }
+}
+
+public readonly struct GUIBuilderAccToggles
+{
+    public readonly IntPtr Pointer;
+    public bool IsNull => Pointer == IntPtr.Zero;
+    public bool Enabled => false;
+    public Microsoft.Xna.Framework.Vector2 toggleSize => default;
+    public Microsoft.Xna.Framework.Rectangle GetRegion() => default;
+}
+
+public static class On_GUIBuilderAccToggles
+{
+    public delegate void orig_Draw(GUIBuilderAccToggles self);
+    public delegate void hook_Draw(orig_Draw orig, GUIBuilderAccToggles self);
+#pragma warning disable CS0067
+    public static event hook_Draw? Draw;
+#pragma warning restore CS0067
 }
