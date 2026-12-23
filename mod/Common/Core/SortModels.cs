@@ -2769,6 +2769,54 @@ public static class ChestNamer
         return false;
     }
 
+    public static string ResolveAutoName(string? currentName, string suggestedName)
+    {
+        if (string.IsNullOrWhiteSpace(currentName) || string.IsNullOrWhiteSpace(suggestedName))
+            return suggestedName;
+
+        string trimmedCurrent = currentName.Trim();
+        string normCurrent = ChestNameParser.Normalize(trimmedCurrent);
+        string normSuggested = ChestNameParser.Normalize(suggestedName);
+
+        int lastSpace = normCurrent.LastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace < normCurrent.Length - 1)
+        {
+            bool allDigits = true;
+            for (int i = lastSpace + 1; i < normCurrent.Length; i++)
+            {
+                if (!char.IsDigit(normCurrent[i]))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+
+            if (allDigits && string.Equals(normCurrent.Substring(0, lastSpace), normSuggested, StringComparison.Ordinal))
+                return trimmedCurrent;
+        }
+
+        return suggestedName;
+    }
+
+    public static bool CanAutoRenameRole(
+        ChestRole role,
+        string? currentName,
+        bool updateAutoNamed,
+        bool force,
+        bool allowUpdateExisting = true)
+    {
+        if (role == ChestRole.Ignored || ChestNameParser.IsIgnored(currentName))
+            return false;
+
+        if (string.IsNullOrWhiteSpace(currentName))
+            return true;
+
+        if (force)
+            return true;
+
+        return allowUpdateExisting && updateAutoNamed && role == ChestRole.AutoManaged;
+    }
+
     public static bool CanRenameChest(string? currentName, bool updateAutoNamed, bool force, bool isTrackedAutoNamed = false)
     {
         if (ChestNameParser.IsIgnored(currentName))

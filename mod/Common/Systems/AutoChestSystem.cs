@@ -1104,6 +1104,8 @@ public class AutoChestSystem : ModSystem
 public class AutoChestPlayer : ModPlayer
 {
     int lastChest = -1;
+    int openedChestSignature;
+    bool openedChestSignatureValid;
     uint lastAutoDepositTick;
     uint pendingPickupSortTick;
     int lastBackpackSignature;
@@ -1114,6 +1116,8 @@ public class AutoChestPlayer : ModPlayer
     public override void OnEnterWorld()
     {
         lastChest = Player.chest;
+        openedChestSignature = lastChest >= 0 ? ChestOrganizerService.ComputeWorldChestSignature(lastChest) : 0;
+        openedChestSignatureValid = lastChest >= 0;
         lastAutoDepositTick = Main.GameUpdateCount;
         pendingPickupSortTick = 0;
         lastBackpackSignature = ChestOrganizerService.ComputeBackpackSignature(Player);
@@ -1153,13 +1157,31 @@ public class AutoChestPlayer : ModPlayer
 
             try
             {
-                if (previousChest != -1 && cfg.AutoSortOnClose)
-                    SortContainerById(previousChest, cfg);
-
-                if (currentChest != -1 && cfg.AutoSortOnOpen)
+                if (previousChest != -1)
                 {
-                    if (SortContainerById(currentChest, cfg))
+                    bool contentsChanged = previousChest < 0 ||
+                                           !openedChestSignatureValid ||
+                                           ChestOrganizerService.ComputeWorldChestSignature(previousChest) != openedChestSignature;
+                    openedChestSignatureValid = false;
+
+                    if (cfg.AutoSortOnClose)
+                        SortContainerById(previousChest, cfg, allowUpdateExistingAutoName: contentsChanged);
+                }
+
+                if (currentChest != -1)
+                {
+                    if (cfg.AutoSortOnOpen && SortContainerById(currentChest, cfg, allowUpdateExistingAutoName: false))
                         AutoChestSystem.PlayCue(cfg, SoundID.MenuTick);
+
+                    if (currentChest >= 0)
+                    {
+                        openedChestSignature = ChestOrganizerService.ComputeWorldChestSignature(currentChest);
+                        openedChestSignatureValid = true;
+                    }
+                    else
+                    {
+                        openedChestSignatureValid = false;
+                    }
                 }
             }
             catch (Exception ex)
@@ -1254,12 +1276,18 @@ public class AutoChestPlayer : ModPlayer
         }
     }
 
-    bool SortContainerById(int chestId, AutoChestConfig cfg)
+    bool SortContainerById(int chestId, AutoChestConfig cfg, bool allowUpdateExistingAutoName)
     {
         if (chestId >= 0)
         {
             bool sorted = ChestOrganizerService.SortWorldChest(chestId, Player, cfg);
-            bool named = cfg.AutoNameChests && ChestOrganizerService.TryAutoNameWorldChest(chestId, Player, cfg, force: false);
+            bool named = cfg.AutoNameChests &&
+                         ChestOrganizerService.TryAutoNameWorldChest(
+                             chestId,
+                             Player,
+                             cfg,
+                             force: false,
+                             allowUpdateExisting: allowUpdateExistingAutoName);
             return sorted || named;
         }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.2 — 2026-12-22
+
+- **Correção de renomeação inesperada ao abrir baús:**
+  - `TryAutoNameWorldChest` agora lê os itens reais via `chest.GetItem(s)` (mesma classificação usada na reorganização global da sala), eliminando divergências com `ContentSamples.ItemsByType`, e corrigido o fallback de `TryExtractSampleFacts` para inicializar `HeadSlot`/`BodySlot`/`LegSlot`/`CreateTile`/`CreateWall` com `-1` (evitando classificar itens desconhecidos como `Armaduras`).
+  - Abrir um baú (`AutoSortOnOpen`) não altera mais nomes já definidos (apenas nomeia baús sem nome); ao fechar (`AutoSortOnClose`), nomes automáticos só são atualizados se o conteúdo realmente mudou enquanto o baú estava aberto.
+  - Baús de overflow (`Blocos 2`, `Blocks 2`, etc.) preservam o sufixo numérico quando continuam na mesma categoria, e baús renomeados manualmente com tags (`ManualTagged`) não são sobrescritos nem convertidos em automáticos ao abrir/fechar.
+
 ## 2.0.1 — 2026-12-22
 
 - **Correção de compilação:** `Player.adjWater` não existe no Terraria Mobile; trocado por `adjWaterSource`.

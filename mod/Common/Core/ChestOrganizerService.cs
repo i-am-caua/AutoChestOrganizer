@@ -109,18 +109,16 @@ public static class ChestOrganizerService
         if (creativeGroupCache.TryGetValue(type, out string? cached))
             return cached;
 
-        string name = "";
         try
         {
-            name = ContentSamples.CreativeHelper.GetItemGroup(template, out _).ToString();
+            string name = ContentSamples.CreativeHelper.GetItemGroup(template, out _).ToString();
+            creativeGroupCache[type] = name;
+            return name;
         }
         catch
         {
-            name = "";
+            return "";
         }
-
-        creativeGroupCache[type] = name;
-        return name;
     }
 
     public static ItemFacts ExtractFacts(Item item)
@@ -189,30 +187,46 @@ public static class ChestOrganizerService
         };
     }
 
-    static bool TryExtractSampleFacts(ChestItem raw, out ItemFacts facts)
+    static bool TryExtractSampleFacts(Chest chest, int slot, ChestItem raw, out ItemFacts facts)
     {
         facts = default;
         if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
             return false;
 
-        if (!ContentSamples.ItemsByType.TryGetValue(raw.type, out Item sample) || sample.IsNull)
+        if (ContentSamples.ItemsByType.TryGetValue(raw.type, out Item sample) && !sample.IsNull && sample.type == raw.type)
         {
-            facts = new ItemFacts
-            {
-                Type = raw.type,
-                Stack = raw.stack,
-                MaxStack = Math.Max(1, (int)raw.maxStack),
-                Prefix = raw.prefix,
-                Favorited = raw.favorited,
-                Rarity = raw.rare,
-                IsCoin = raw.IsACoin,
-                Name = "",
-                CreativeGroup = ""
-            };
+            facts = ExtractFactsCore(sample, raw.type, raw.stack, raw.prefix, raw.favorited);
             return true;
         }
 
-        facts = ExtractFactsCore(sample, raw.type, raw.stack, raw.prefix, raw.favorited);
+        if (!chest.IsNull)
+        {
+            Item expanded = chest.GetItem(slot);
+            if (!expanded.IsNull && !expanded.IsAir)
+            {
+                using var pin = new GameHandle(expanded.Pointer);
+                facts = ExtractFacts(expanded);
+                return !facts.IsEmpty;
+            }
+        }
+
+        facts = new ItemFacts
+        {
+            Type = raw.type,
+            Stack = raw.stack,
+            MaxStack = Math.Max(1, (int)raw.maxStack),
+            Prefix = raw.prefix,
+            Favorited = raw.favorited,
+            Rarity = raw.rare,
+            HeadSlot = -1,
+            BodySlot = -1,
+            LegSlot = -1,
+            CreateTile = -1,
+            CreateWall = -1,
+            IsCoin = raw.IsACoin,
+            Name = "",
+            CreativeGroup = ""
+        };
         return true;
     }
 
@@ -547,7 +561,7 @@ public static class ChestOrganizerService
             var key = (raw.type, (int)raw.prefix);
             typePrefixes.Add(key);
 
-            if (TryExtractSampleFacts(raw, out ItemFacts facts))
+            if (TryExtractSampleFacts(chest, s, raw, out ItemFacts facts))
             {
                 sampleFacts.Add(facts);
                 existingCategories.Add(ItemClassifier.Classify(in facts));
@@ -874,7 +888,7 @@ public static class ChestOrganizerService
                 if (config.RespectFavorites && raw.favorited)
                     continue;
 
-                if (!TryExtractSampleFacts(raw, out ItemFacts facts))
+                if (!TryExtractSampleFacts(chest, s, raw, out ItemFacts facts))
                     continue;
 
                 int limit = Math.Min(facts.MaxStack, short.MaxValue);
@@ -954,15 +968,20 @@ public static class ChestOrganizerService
         return touched.Count > 0;
     }
 
-    public static bool TryAutoNameWorldChest(int chestIndex, Player player, AutoChestConfig config, bool force = false)
+    public static bool TryAutoNameWorldChest(
+        int chestIndex,
+        Player player,
+        AutoChestConfig config,
+        bool force = false,
+        bool allowUpdateExisting = true)
     {
         if (!IsValidWorldChest(chestIndex, player))
             return false;
 
         Chest chest = Main.chest[chestIndex];
         string currentName = chest.name ?? "";
-        bool isTracked = Registry.IsTrackedAutoNamed(chest.x, chest.y, currentName);
-        if (!ChestNamer.CanRenameChest(currentName, config.UpdateAutoNamedChests, force, isTracked))
+        ChestRole role = Registry.ClassifyChestRole(chest.x, chest.y, currentName);
+        if (!ChestNamer.CanAutoRenameRole(role, currentName, config.UpdateAutoNamedChests, force, allowUpdateExisting))
             return false;
 
         int size = EffectiveChestSize(chest);
@@ -973,7 +992,19 @@ public static class ChestOrganizerService
             if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
                 continue;
 
-            if (TryExtractSampleFacts(raw, out ItemFacts facts))
+            Item expanded = chest.GetItem(s);
+            if (!expanded.IsNull && !expanded.IsAir)
+            {
+                using var pin = new GameHandle(expanded.Pointer);
+                ItemFacts expandedFacts = ExtractFacts(expanded);
+                if (!expandedFacts.IsEmpty)
+                {
+                    factsList.Add(expandedFacts);
+                    continue;
+                }
+            }
+
+            if (TryExtractSampleFacts(chest, s, raw, out ItemFacts facts))
                 factsList.Add(facts);
         }
 
@@ -981,12 +1012,15 @@ public static class ChestOrganizerService
         if (string.IsNullOrEmpty(suggested))
             return false;
 
+        suggested = ChestNamer.ResolveAutoName(currentName, suggested);
+
         if (suggested.Length > Chest.MaxNameLength)
             suggested = suggested.Substring(0, Chest.MaxNameLength);
 
         if (string.Equals(currentName, suggested, StringComparison.Ordinal))
         {
-            Registry.RecordAutoName(chest.x, chest.y, suggested);
+            if (role == ChestRole.AutoManaged || force || string.IsNullOrWhiteSpace(currentName))
+                Registry.RecordAutoName(chest.x, chest.y, suggested);
             return false;
         }
 
@@ -1403,7 +1437,7 @@ public static class ChestOrganizerService
                 if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
                     continue;
 
-                if (TryExtractSampleFacts(raw, out ItemFacts facts) && !string.IsNullOrWhiteSpace(facts.Name))
+                if (TryExtractSampleFacts(chest, s, raw, out ItemFacts facts) && !string.IsNullOrWhiteSpace(facts.Name))
                     items.Add((facts.Name, raw.stack));
             }
 
@@ -1569,6 +1603,38 @@ public static class ChestOrganizerService
                     hash = hash * 31 + item.type;
                     hash = hash * 31 + item.stack;
                     hash = hash * 31 + item.prefix;
+                }
+            }
+            return hash;
+        }
+    }
+
+    public static int ComputeWorldChestSignature(int chestIndex)
+    {
+        if (chestIndex < 0 || chestIndex >= Main.maxChests || Main.chest.IsNull || chestIndex >= Main.chest.Length)
+            return 0;
+
+        Chest chest = Main.chest[chestIndex];
+        if (chest.IsNull || chest.item.IsNull)
+            return 0;
+
+        int size = EffectiveChestSize(chest);
+        unchecked
+        {
+            int hash = 17;
+            for (int s = 0; s < size; s++)
+            {
+                ChestItem raw = chest.item[s];
+                if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
+                {
+                    hash = hash * 31;
+                }
+                else
+                {
+                    hash = hash * 31 + raw.type;
+                    hash = hash * 31 + raw.stack;
+                    hash = hash * 31 + raw.prefix;
+                    hash = hash * 31 + (raw.favorited ? 1 : 0);
                 }
             }
             return hash;

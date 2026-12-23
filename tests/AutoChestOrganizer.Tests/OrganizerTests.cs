@@ -38,6 +38,7 @@ internal static class Program
         Test("PlanGlobalRoomRebalance respects manual tagged, protected, #ignore, chest favorites & full chests", TestGlobalRebalanceRespectsManualProtectedTaggedIgnoredAndFavorites);
         Test("SortEngine.SearchChests finds partial accent-insensitive items with cardinal directions", TestItemSearchAndDirection);
         Test("CraftingRangeHelper.IsInExtendedCraftingBand excludes vanilla 600px circle to prevent double-counting", TestCraftingExtendedBandDedup);
+        Test("ChestNamer preserves overflow names, respects ManualTagged role, and blocks open-time renames", TestAutoNameStabilityAndProtection);
 
         Console.WriteLine($"Tests completed: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
@@ -942,5 +943,48 @@ internal static class Program
         // Radius 37 or lower -> disabled!
         Assert(!CraftingRangeHelper.IsInExtendedCraftingBand(pPosX, pPosY, pCtrX, pCtrY, 145, 100, 37),
             "Extended band inactive when maxRadiusTiles <= 37");
+    }
+
+    static void TestAutoNameStabilityAndProtection()
+    {
+        // Overflow suffix preserved when category still matches, updated when category changes.
+        AssertEqual("Blocos 2", ChestNamer.ResolveAutoName("Blocos 2", "Blocos"), "PT overflow suffix preserved");
+        AssertEqual("Blocks 3", ChestNamer.ResolveAutoName("Blocks 3", "Blocks"), "EN overflow suffix preserved");
+        AssertEqual("Poções", ChestNamer.ResolveAutoName("Blocos 2", "Poções"), "Overflow suffix replaced when category changes");
+        AssertEqual("Armas", ChestNamer.ResolveAutoName("", "Armas"), "Unnamed chest receives suggested name");
+
+        // Role-aware auto-rename protection & open-time (allowUpdateExisting=false) stability.
+        Assert(ChestNamer.CanAutoRenameRole(ChestRole.AutoManaged, "", updateAutoNamed: false, force: false, allowUpdateExisting: false),
+            "Unnamed chest allowed on open");
+        Assert(!ChestNamer.CanAutoRenameRole(ChestRole.AutoManaged, "Blocos", updateAutoNamed: true, force: false, allowUpdateExisting: false),
+            "Already-named auto chest must NOT be renamed on open");
+        Assert(ChestNamer.CanAutoRenameRole(ChestRole.AutoManaged, "Blocos", updateAutoNamed: true, force: false, allowUpdateExisting: true),
+            "Tracked auto chest can update when contents changed");
+        Assert(!ChestNamer.CanAutoRenameRole(ChestRole.AutoManaged, "Blocos", updateAutoNamed: false, force: false, allowUpdateExisting: true),
+            "Auto chest protected when UpdateAutoNamedChests is false");
+        Assert(!ChestNamer.CanAutoRenameRole(ChestRole.ManualTagged, "Armas", updateAutoNamed: true, force: false, allowUpdateExisting: true),
+            "ManualTagged chest matching category name must NOT be overwritten");
+        Assert(ChestNamer.CanAutoRenameRole(ChestRole.ManualTagged, "Armas", updateAutoNamed: false, force: true, allowUpdateExisting: false),
+            "ManualTagged chest allowed only with force");
+        Assert(!ChestNamer.CanAutoRenameRole(ChestRole.ManualProtected, "Meus Tesouros", updateAutoNamed: true, force: false, allowUpdateExisting: true),
+            "ManualProtected chest protected without force");
+        Assert(!ChestNamer.CanAutoRenameRole(ChestRole.Ignored, "Blocos #ignore", updateAutoNamed: true, force: true, allowUpdateExisting: true),
+            "Ignored chest ALWAYS protected");
+
+        // Fallback ItemFacts with -1 sentinels must classify as Misc (never Armor).
+        var unknownFallback = new ItemFacts
+        {
+            Type = 99999,
+            Stack = 1,
+            MaxStack = 999,
+            HeadSlot = -1,
+            BodySlot = -1,
+            LegSlot = -1,
+            CreateTile = -1,
+            CreateWall = -1,
+            Name = "",
+            CreativeGroup = ""
+        };
+        AssertEqual(ItemCategory.Misc, ItemClassifier.Classify(in unknownFallback), "Fallback unknown item classifies as Misc, not Armor");
     }
 }
