@@ -84,7 +84,11 @@
       },
       "RoomActionDepositsBackpack": {
         "Label": "Room button stores backpack",
-        "Tooltip": "When tapping Room (/org room), also stores all loose backpack items (slots 10–49) into nearby chests before sorting and naming."
+        "Tooltip": "When tapping Room (/org room), also stores loose backpack items (slots 10–49) into nearby chests and coins into your Piggy Bank before sorting and naming."
+      },
+      "DepositCoinsToPiggyBank": {
+        "Label": "Deposit coins to Piggy Bank",
+        "Tooltip": "During automatic organization (Room, Deposit, periodic auto-deposit, and Quick Stack), moves non-favorited coins from coin and backpack slots into a nearby Piggy Bank (or Money Trough/Chester) with 100-to-1 coin conversion."
       },
       "NearbyChestRadius": {
         "Label": "Nearby chest radius (tiles)",
@@ -117,6 +121,23 @@
       "ShowChatFeedback": {
         "Label": "Show chat feedback",
         "Tooltip": "Displays organization, search, and deposit summaries in chat."
+      }
+    },
+    "SortMode": {
+      "Category": {
+        "Label": "Category"
+      },
+      "Rarity": {
+        "Label": "Rarity"
+      },
+      "Value": {
+        "Label": "Value"
+      },
+      "Name": {
+        "Label": "Name"
+      },
+      "ItemID": {
+        "Label": "Item ID"
       }
     }
   },
@@ -156,7 +177,6 @@
     }
   },
   "Messages": {
-    "Loaded": "[AutoChestOrganizer] v2.0.0 loaded! Use /org help or open Tools/Quick Stack in your inventory.",
     "ContainerSorted": "[Org] Container sorted.",
     "ContainerSortedNamed": "[Org] Container sorted and named \"{0}\".",
     "ContainerNamed": "[Org] Chest named \"{0}\".",
@@ -165,17 +185,17 @@
     "NoOpenContainer": "[Org] No chest or bank is currently open.",
     "MouseBusy": "[Org] Put down the item on your cursor first.",
     "DepositDone": "[Org] Smart deposit: moved {0} item(s) into {1} chest(s).",
+    "DepositDoneWithCoins": "[Org] Smart deposit: moved {0} item(s) into {1} chest(s) and {2} coin(s) into your Piggy Bank.",
+    "PiggyBankDepositDone": "[Org] Stored {0} coin(s) in your Piggy Bank.",
     "DepositNone": "[Org] No backpack items matched any nearby chest.",
     "ChestsFull": "[Org] Nearby chests are full (overflow items stayed safely in your backpack).",
+    "PiggyBankFull": "[Org] Your Piggy Bank is full (remaining coins stayed safely in your inventory).",
     "RoomSummary": "[Org] Room rebalanced: {0}.",
     "PartDeposited": "{0} item(s) stored",
+    "PartCoinsPiggyBank": "{0} coin(s) to Piggy Bank",
     "PartSorted": "{0} chest(s) updated",
     "PartConsolidated": "{0} stack(s) merged",
     "PartNamed": "{0} named",
-    "RoomSorted": "[Org] Room organized: sorted {0} chest(s).",
-    "RoomSortedNamed": "[Org] Room organized: sorted {0} chest(s), named {1}.",
-    "RoomSortedConsolidated": "[Org] Room organized: sorted {0} chest(s), consolidated {1} stack(s).",
-    "RoomSortedConsolidatedNamed": "[Org] Room organized: sorted {0} chest(s), consolidated {1} stack(s), named {2}.",
     "ChestsNamed": "[Org] Auto-named {0} chest(s).",
     "ChestsNamedNone": "[Org] No nearby chests needed renaming.",
     "RoomNone": "[Org] No nearby chests needed changes.",

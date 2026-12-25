@@ -35,16 +35,23 @@ public class AutoChestSystem : ModSystem
         public bool RefreshShown;
     }
 
+    public const long ActionCooldownMs = 160;
+    public const long ToolsFreshWindowMs = 120;
+    public const long TouchHoldDurationMs = 500;
+
     UserInterface? barUI;
     OrganizerBarState? barState;
     GameInterfaceLayer? barLayer;
-    uint lastActionTick;
+    bool hasLastAction;
+    long lastActionMs;
     bool toolsOpen;
     bool lastToolsRegionValid;
     Rectangle toolsRegion;
-    uint lastToolsOpenTick;
-    uint touchHoldUntilTick;
+    bool hasToolsOpenMs;
+    long lastToolsOpenMs;
+    long touchHoldUntilMs;
     bool wasExtensionVisible;
+    Func<bool>[] moddedBuilderToggleActiveChecks = Array.Empty<Func<bool>>();
 
     // Runtime-reflection Quick Stack hook (avoids compile-time dependency on device-only TerrariaHooks.dll).
     EventInfo? quickStackHookEvent;
@@ -54,11 +61,13 @@ public class AutoChestSystem : ModSystem
     // Extended crafting station reach cache.
     bool inAdjTilesHook;
     bool hadExtendedStationState;
+    bool wasInventoryOpenForStations;
     bool pendingRecipeRefresh;
     int lastStationTileX = int.MinValue;
     int lastStationTileY = int.MinValue;
     int lastStationRadius = -1;
-    uint lastStationScanTick;
+    bool hasStationScanMs;
+    long lastStationScanMs;
     int lastStationSignature;
     bool[] seenStationTiles = new bool[1024];
     readonly List<int> cachedStationTiles = new();
@@ -72,11 +81,17 @@ public class AutoChestSystem : ModSystem
 
     static AutoChestConfig Config => AutoChestConfig.Instance ?? new AutoChestConfig();
 
-    bool IsToolsFresh => toolsOpen && (Main.GameUpdateCount - lastToolsOpenTick <= 6);
+    internal UserInterface? BarUI => barUI;
+    internal OrganizerBarState? BarState => barState;
+
+    bool IsToolsFresh =>
+        toolsOpen &&
+        hasToolsOpenMs &&
+        (Environment.TickCount64 - lastToolsOpenMs <= ToolsFreshWindowMs);
 
     bool IsHoldingTouch =>
         (barUI != null && barUI.MouseCaptured()) ||
-        (touchHoldUntilTick != 0 && Main.GameUpdateCount <= touchHoldUntilTick);
+        (touchHoldUntilMs != 0 && Environment.TickCount64 <= touchHoldUntilMs);
 
     bool ShouldShowExtension =>
         barUI != null &&
@@ -109,8 +124,27 @@ public class AutoChestSystem : ModSystem
     {
         barUI = new UserInterface();
         barState = new OrganizerBarState();
-        barState.Activate();
-        barUI.SetState(barState);
+        // Leave CurrentState == null until ShouldShowExtension becomes true so UpdateUI keeps
+        // UIInput.Sequence fresh while hidden and SetState(barState) activates cleanly on first open.
+        moddedBuilderToggleActiveChecks = DiscoverModdedBuilderToggles();
+    }
+
+    public override void OnLocalizationsLoaded()
+    {
+        ChestOrganizerService.ClearCaches();
+        if (barUI == null)
+            return;
+
+        bool wasAttached = barUI.CurrentState != null;
+        if (wasAttached)
+            barUI.SetState(null);
+
+        barState = new OrganizerBarState();
+        if (wasAttached && ShouldShowExtension)
+        {
+            barUI.SetState(barState);
+            barState.SyncAnchor(toolsRegion);
+        }
     }
 
     public override void Unload()
@@ -120,12 +154,18 @@ public class AutoChestSystem : ModSystem
         UninstallNativeQuickStackHook();
         ChestOrganizerService.Registry.Clear();
         ChestOrganizerService.ClearCaches();
+        AutoChestPlayer.ClearLocalInstance();
         activeHighlights.Clear();
         ResetStationCache();
+        hasLastAction = false;
+        lastActionMs = 0;
         toolsOpen = false;
         lastToolsRegionValid = false;
-        touchHoldUntilTick = 0;
+        hasToolsOpenMs = false;
+        lastToolsOpenMs = 0;
+        touchHoldUntilMs = 0;
         wasExtensionVisible = false;
+        moddedBuilderToggleActiveChecks = Array.Empty<Func<bool>>();
         barUI?.SetState(null);
         barUI = null;
         barState = null;
@@ -139,6 +179,7 @@ public class AutoChestSystem : ModSystem
     public override void ClearWorld()
     {
         ChestOrganizerService.Registry.Clear();
+        AutoChestPlayer.ClearLocalInstance();
         activeHighlights.Clear();
         ResetStationCache();
     }
@@ -249,7 +290,7 @@ public class AutoChestSystem : ModSystem
         }
     }
 
-    Delegate? BuildQuickStackInterceptDelegate(Type handlerType)
+    internal Delegate? BuildQuickStackInterceptDelegate(Type handlerType)
     {
         MethodInfo? invoke = handlerType.GetMethod("Invoke");
         if (invoke == null || invoke.ReturnType != typeof(void))
@@ -259,9 +300,20 @@ public class AutoChestSystem : ModSystem
         if (parms.Length < 1 || !typeof(Delegate).IsAssignableFrom(parms[0].ParameterType))
             return null;
 
-        MethodInfo? interceptMethod = typeof(AutoChestSystem).GetMethod(
-            nameof(TryInterceptNativeQuickStack),
-            BindingFlags.Instance | BindingFlags.NonPublic);
+        bool hasPlayerParam = parms.Length >= 2 && parms[1].ParameterType == typeof(Player);
+        MethodInfo? interceptMethod = hasPlayerParam
+            ? typeof(AutoChestSystem).GetMethod(
+                nameof(TryInterceptNativeQuickStackForPlayer),
+                BindingFlags.Instance | BindingFlags.NonPublic,
+                binder: null,
+                types: new[] { typeof(Player) },
+                modifiers: null)
+            : typeof(AutoChestSystem).GetMethod(
+                nameof(TryInterceptNativeQuickStack),
+                BindingFlags.Instance | BindingFlags.NonPublic,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
         if (interceptMethod == null)
             return null;
 
@@ -275,11 +327,13 @@ public class AutoChestSystem : ModSystem
             for (int i = 1; i < parms.Length; i++)
                 origArgs[i - 1] = paramExprs[i];
 
-            Expression callIntercept = Expression.Call(Expression.Constant(this), interceptMethod);
+            Expression callIntercept = hasPlayerParam
+                ? Expression.Call(Expression.Constant(this), interceptMethod, paramExprs[1])
+                : Expression.Call(Expression.Constant(this), interceptMethod);
             Expression callOrig = Expression.Invoke(paramExprs[0], origArgs);
             Expression body = Expression.IfThen(Expression.Not(callIntercept), callOrig);
 
-            return Expression.Lambda(handlerType, body, paramExprs).Compile();
+            return Expression.Lambda(handlerType, body, paramExprs).Compile(preferInterpretation: true);
         }
         catch
         {
@@ -306,16 +360,35 @@ public class AutoChestSystem : ModSystem
         }
     }
 
-    bool TryInterceptNativeQuickStack()
+    internal bool TryInterceptNativeQuickStackForPlayer(Player targetPlayer)
     {
-        if (Main.gameMenu || !Config.EnhanceNativeQuickStack || ChestOrganizerService.IsMultiplayerClient || ChestOrganizerService.IsMouseHoldingItem() || inQuickStackHook)
+        if (targetPlayer.IsNull || targetPlayer.whoAmI != Main.myPlayer)
+            return false;
+        return TryInterceptNativeQuickStackCore(targetPlayer);
+    }
+
+    internal bool TryInterceptNativeQuickStack()
+    {
+        return TryInterceptNativeQuickStackCore(Main.LocalPlayer);
+    }
+
+    internal bool TryInterceptNativeQuickStackCore(Player player)
+    {
+        AutoChestConfig cfg = Config;
+        if (Main.gameMenu ||
+            !cfg.EnhanceNativeQuickStack ||
+            !cfg.RoomActionDepositsBackpack ||
+            ChestOrganizerService.IsMultiplayerClient ||
+            ChestOrganizerService.IsMouseHoldingItem() ||
+            inQuickStackHook)
+        {
+            return false;
+        }
+
+        if (!IsValidActivePlayer(player) || player.whoAmI != Main.myPlayer)
             return false;
 
-        Player player = Main.LocalPlayer;
-        if (player.IsNull || !player.active || player.dead)
-            return false;
-
-        if (ChestOrganizerService.FindNearbyChests(player, Config.NearbyChestRadius).Count == 0)
+        if (!HasManageableNearbyChest(player, cfg.NearbyChestRadius))
             return false;
 
         inQuickStackHook = true;
@@ -335,15 +408,20 @@ public class AutoChestSystem : ModSystem
         }
     }
 
+    internal static bool HasManageableNearbyChest(Player player, int radiusTiles) =>
+        ChestOrganizerService.HasManageableNearbyChest(player, radiusTiles);
+
     void ResetStationCache()
     {
         inAdjTilesHook = false;
         hadExtendedStationState = false;
+        wasInventoryOpenForStations = false;
         pendingRecipeRefresh = false;
         lastStationTileX = int.MinValue;
         lastStationTileY = int.MinValue;
         lastStationRadius = -1;
-        lastStationScanTick = 0;
+        hasStationScanMs = false;
+        lastStationScanMs = 0;
         lastStationSignature = 0;
         cachedStationTiles.Clear();
         cachedWater = false;
@@ -359,6 +437,9 @@ public class AutoChestSystem : ModSystem
         pendingRecipeRefresh = false;
         return true;
     }
+
+    internal void InvokeOnPlayerAdjTiles(On_Player.orig_AdjTiles orig, Player player) =>
+        OnPlayerAdjTiles(orig, player);
 
     void OnPlayerAdjTiles(On_Player.orig_AdjTiles orig, Player player)
     {
@@ -378,31 +459,47 @@ public class AutoChestSystem : ModSystem
             return;
         }
 
+        // Skip expensive tile scanning during combat/exploration when the crafting menu is closed.
+        if (!Main.playerInventory)
+        {
+            wasInventoryOpenForStations = false;
+            return;
+        }
+
+        var adj = player.adjTile;
+        if (adj.IsNull)
+            return;
+
         inAdjTilesHook = true;
         try
         {
+            bool inventoryJustOpened = !wasInventoryOpenForStations;
+            wasInventoryOpenForStations = true;
+
             int px = Math.Clamp((int)(player.Center.X / 16f), 1, Math.Max(1, Main.maxTilesX - 2));
             int py = Math.Clamp((int)(player.Center.Y / 16f), 1, Math.Max(1, Main.maxTilesY - 2));
             int radius = Math.Clamp(cfg.CraftingStationRadius, 8, 50);
-            uint now = Main.GameUpdateCount;
+            long nowMs = Environment.TickCount64;
 
             bool moved = px != lastStationTileX || py != lastStationTileY;
-            bool needScan = radius != lastStationRadius ||
+            bool needScan = inventoryJustOpened ||
+                            !hasStationScanMs ||
+                            radius != lastStationRadius ||
                             lastStationTileX == int.MinValue ||
-                            (moved && now - lastStationScanTick >= 4) ||
-                            (now - lastStationScanTick >= 20);
+                            (moved && nowMs - lastStationScanMs >= 65) ||
+                            (nowMs - lastStationScanMs >= 330);
 
             if (needScan)
             {
-                ScanNearbyStations(px, py, radius, player.adjTile.Length);
+                ScanNearbyStations(px, py, radius, adj.Length);
                 lastStationTileX = px;
                 lastStationTileY = py;
                 lastStationRadius = radius;
-                lastStationScanTick = now;
+                hasStationScanMs = true;
+                lastStationScanMs = nowMs;
             }
 
             hadExtendedStationState = true;
-            var adj = player.adjTile;
             for (int i = 0; i < cachedStationTiles.Count; i++)
             {
                 int t = cachedStationTiles[i];
@@ -451,9 +548,6 @@ public class AutoChestSystem : ModSystem
         int minY = Math.Max(1, py - radius);
         int maxY = Math.Min(Main.maxTilesY - 2, py + radius);
 
-        bool[] honeySet = TileID.Sets.CountsAsHoneyForCrafting;
-        bool[] lavaSet = TileID.Sets.CountsAsLavaForCrafting;
-
         for (int x = minX; x <= maxX; x++)
         {
             for (int y = minY; y <= maxY; y++)
@@ -481,43 +575,74 @@ public class AutoChestSystem : ModSystem
             }
         }
 
-        // Apply vanilla crafting station equivalences and modded ModTile.AdjTiles.
-        int baseCount = cachedStationTiles.Count;
-        for (int i = 0; i < baseCount; i++)
+        ExpandStationEquivalences(
+            cachedStationTiles,
+            seenStationTiles,
+            ref cachedWater,
+            ref cachedHoney,
+            ref cachedLava,
+            ref cachedAlchemyTable);
+    }
+
+    internal static void ExpandStationEquivalences(
+        List<int> stations,
+        bool[] seen,
+        ref bool water,
+        ref bool honey,
+        ref bool lava,
+        ref bool alchemyTable)
+    {
+        bool[] honeySet = TileID.Sets.CountsAsHoneyForCrafting;
+        bool[] lavaSet = TileID.Sets.CountsAsLavaForCrafting;
+
+        // BFS queue over stations.Count so transitive vanilla and ModTile.AdjTiles equivalences all propagate.
+        // Note: GlobalTile.AdjTiles is internal in Bunny Loader and runs in TileHooks.Adj after our hook returns.
+        for (int i = 0; i < stations.Count; i++)
         {
-            int t = cachedStationTiles[i];
+            int t = stations[i];
             switch (t)
             {
                 case 77: // Hellforge -> Furnace
-                    AddCachedStation(17);
+                    AddStation(stations, seen, 17);
                     break;
                 case 133: // AdamantiteForge -> Hellforge & Furnace
-                    AddCachedStation(77);
-                    AddCachedStation(17);
+                    AddStation(stations, seen, 77);
+                    AddStation(stations, seen, 17);
                     break;
                 case 134: // MythrilAnvil -> Anvil
-                    AddCachedStation(16);
+                    AddStation(stations, seen, 16);
+                    break;
+                case 301: // Cauldron -> CookingPots
+                    AddStation(stations, seen, 96);
                     break;
                 case 302: // GlassKiln -> Furnace
-                    AddCachedStation(17);
+                    AddStation(stations, seen, 17);
                     break;
-                case 355: // AlchemyTable -> Bottles & alchemy bonus
-                    AddCachedStation(13);
-                    cachedAlchemyTable = true;
+                case 355: // AlchemyTable -> Bottles, Tables & alchemy bonus
+                    AddStation(stations, seen, 13);
+                    AddStation(stations, seen, 14);
+                    alchemyTable = true;
                     break;
+                case 88:  // Dressers -> Tables
+                case 464: // WarTable -> Tables
                 case 469: // Tables2 -> Tables
                 case 487: // PicnicTable -> Tables
-                    AddCachedStation(14);
+                    AddStation(stations, seen, 14);
+                    break;
+                case 89:  // Benches -> Chairs
+                case 102: // Thrones -> Chairs
+                case 497: // Toilets -> Chairs
+                    AddStation(stations, seen, 15);
                     break;
                 case 172: // Sinks -> Water
-                    cachedWater = true;
+                    water = true;
                     break;
             }
 
-            if (t < honeySet.Length && honeySet[t])
-                cachedHoney = true;
-            if (t < lavaSet.Length && lavaSet[t])
-                cachedLava = true;
+            if ((uint)t < (uint)honeySet.Length && honeySet[t])
+                honey = true;
+            if ((uint)t < (uint)lavaSet.Length && lavaSet[t])
+                lava = true;
 
             try
             {
@@ -525,8 +650,11 @@ public class AutoChestSystem : ModSystem
                 if (modTile != null)
                 {
                     int[] extras = modTile.AdjTiles;
-                    for (int e = 0; e < extras.Length; e++)
-                        AddCachedStation(extras[e]);
+                    if (extras != null)
+                    {
+                        for (int e = 0; e < extras.Length; e++)
+                            AddStation(stations, seen, extras[e]);
+                    }
                 }
             }
             catch
@@ -536,15 +664,15 @@ public class AutoChestSystem : ModSystem
         }
     }
 
-    void AddCachedStation(int tileType)
+    static void AddStation(List<int> stations, bool[] seen, int tileType)
     {
-        if ((uint)tileType >= (uint)seenStationTiles.Length || seenStationTiles[tileType])
+        if ((uint)tileType >= (uint)seen.Length || seen[tileType])
             return;
-        seenStationTiles[tileType] = true;
-        cachedStationTiles.Add(tileType);
+        seen[tileType] = true;
+        stations.Add(tileType);
     }
 
-    static int ComputeStationSignature(Player player)
+    internal static int ComputeStationSignature(Player player)
     {
         unchecked
         {
@@ -555,10 +683,13 @@ public class AutoChestSystem : ModSystem
             hash = hash * 31 + (player.alchemyTable ? 1 : 0);
 
             var adj = player.adjTile;
-            for (int i = 0; i < adj.Length; i++)
+            if (!adj.IsNull)
             {
-                if (adj[i])
-                    hash = hash * 31 + i;
+                for (int i = 0; i < adj.Length; i++)
+                {
+                    if (adj[i])
+                        hash = hash * 31 + i;
+                }
             }
             return hash;
         }
@@ -620,6 +751,103 @@ public class AutoChestSystem : ModSystem
         }
     }
 
+    static Func<bool>[] DiscoverModdedBuilderToggles()
+    {
+        try
+        {
+            Assembly blAsm = typeof(ModSystem).Assembly;
+            Type? builderToggleType = blAsm.GetType("Terraria.ModLoader.BuilderToggle", throwOnError: false);
+            Type? modLoaderType = blAsm.GetType("Terraria.ModLoader.ModLoader", throwOnError: false);
+            if (builderToggleType == null || modLoaderType == null)
+                return Array.Empty<Func<bool>>();
+
+            PropertyInfo? modsProp = modLoaderType.GetProperty("Mods", BindingFlags.Public | BindingFlags.Static);
+            if (modsProp?.GetValue(null) is not System.Collections.IEnumerable mods)
+                return Array.Empty<Func<bool>>();
+
+            MethodInfo? getContentGeneric = typeof(Mod).GetMethod(
+                "GetContent",
+                BindingFlags.Public | BindingFlags.Instance,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            MethodInfo? activeMethod = builderToggleType.GetMethod(
+                "Active",
+                BindingFlags.Public | BindingFlags.Instance,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            if (getContentGeneric == null || !getContentGeneric.IsGenericMethodDefinition || activeMethod == null)
+                return Array.Empty<Func<bool>>();
+
+            MethodInfo getBuilderToggles = getContentGeneric.MakeGenericMethod(builderToggleType);
+            var checks = new List<Func<bool>>();
+            foreach (object? mod in mods)
+            {
+                if (mod == null)
+                    continue;
+                if (getBuilderToggles.Invoke(mod, null) is not System.Collections.IEnumerable toggles)
+                    continue;
+                foreach (object? toggle in toggles)
+                {
+                    if (toggle == null)
+                        continue;
+                    object captured = toggle;
+                    checks.Add(() =>
+                    {
+                        try { return activeMethod.Invoke(captured, null) is bool active && active; }
+                        catch { return false; }
+                    });
+                }
+            }
+            return checks.Count > 0 ? checks.ToArray() : Array.Empty<Func<bool>>();
+        }
+        catch
+        {
+            return Array.Empty<Func<bool>>();
+        }
+    }
+
+    int CountActiveModdedBuilderToggles()
+    {
+        int count = 0;
+        for (int i = 0; i < moddedBuilderToggleActiveChecks.Length; i++)
+        {
+            if (moddedBuilderToggleActiveChecks[i]())
+                count++;
+        }
+        return count;
+    }
+
+    internal static Rectangle ExpandToolsRegionForModdedToggles(
+        Rectangle region,
+        float toggleSizeX,
+        int activeModdedToggles,
+        int screenWidth,
+        int screenHeight)
+    {
+        if (activeModdedToggles <= 0 || region.Width <= 0 || region.Height <= 0)
+            return region;
+
+        float cell = toggleSizeX > 0f ? toggleSizeX : 44f;
+        float x = Math.Clamp(region.X, 0f, Math.Max(0f, screenWidth - cell));
+        float y = Math.Clamp(region.Y + region.Height + 4f, 0f, Math.Max(0f, screenHeight - cell));
+        float maxBottom = y + cell;
+        for (int i = 0; i < activeModdedToggles; i++)
+        {
+            if (x + cell > screenWidth)
+            {
+                x = region.X;
+                y += cell;
+            }
+            maxBottom = Math.Max(maxBottom, y + cell);
+            x += cell;
+        }
+
+        int expandedHeight = Math.Max(region.Height, (int)Math.Ceiling(maxBottom - region.Y));
+        return new Rectangle(region.X, region.Y, region.Width, expandedHeight);
+    }
+
     void OnBuilderToolsDraw(On_GUIBuilderAccToggles.orig_Draw orig, GUIBuilderAccToggles self)
     {
         bool wasOpen = !self.IsNull && self.Enabled;
@@ -632,7 +860,8 @@ public class AutoChestSystem : ModSystem
             if (Main.gameMenu || !Main.playerInventory || self.IsNull)
             {
                 toolsOpen = false;
-                touchHoldUntilTick = 0;
+                hasToolsOpenMs = false;
+                touchHoldUntilMs = 0;
                 return;
             }
 
@@ -641,9 +870,21 @@ public class AutoChestSystem : ModSystem
                 Rectangle region = self.GetRegion();
                 if (region.Width > 0 && region.Height > 0)
                 {
+                    int activeModdedToggles = CountActiveModdedBuilderToggles();
+                    if (activeModdedToggles > 0)
+                    {
+                        region = ExpandToolsRegionForModdedToggles(
+                            region,
+                            self.toggleSize.X,
+                            activeModdedToggles,
+                            Main.screenWidth,
+                            Main.screenHeight);
+                    }
+
                     toolsRegion = region;
                     lastToolsRegionValid = true;
-                    lastToolsOpenTick = Main.GameUpdateCount;
+                    lastToolsOpenMs = Environment.TickCount64;
+                    hasToolsOpenMs = true;
                     toolsOpen = true;
                 }
                 return;
@@ -653,10 +894,21 @@ public class AutoChestSystem : ModSystem
             {
                 if (preRegion.Width > 0 && preRegion.Height > 0)
                 {
+                    int activeModdedToggles = CountActiveModdedBuilderToggles();
+                    if (activeModdedToggles > 0)
+                    {
+                        preRegion = ExpandToolsRegionForModdedToggles(
+                            preRegion,
+                            self.toggleSize.X,
+                            activeModdedToggles,
+                            Main.screenWidth,
+                            Main.screenHeight);
+                    }
+
                     toolsRegion = preRegion;
                     lastToolsRegionValid = true;
                 }
-                touchHoldUntilTick = Main.GameUpdateCount + 30;
+                touchHoldUntilMs = Environment.TickCount64 + TouchHoldDurationMs;
             }
 
             toolsOpen = false;
@@ -669,7 +921,7 @@ public class AutoChestSystem : ModSystem
 
     public void ClearTouchHold()
     {
-        touchHoldUntilTick = 0;
+        touchHoldUntilMs = 0;
     }
 
     public void SetExtensionVisible(bool visible, bool notify)
@@ -691,8 +943,15 @@ public class AutoChestSystem : ModSystem
         if (!visible)
         {
             toolsOpen = false;
-            touchHoldUntilTick = 0;
-            barUI?.ResetLasts();
+            hasToolsOpenMs = false;
+            touchHoldUntilMs = 0;
+            if (barUI != null)
+            {
+                if (barUI.CurrentState != null)
+                    barUI.SetState(null);
+                else
+                    barUI.ResetLasts();
+            }
             wasExtensionVisible = false;
         }
 
@@ -715,28 +974,41 @@ public class AutoChestSystem : ModSystem
     {
         if (!ShouldShowExtension)
         {
-            if (wasExtensionVisible)
+            if (barUI != null)
             {
-                barUI?.ResetLasts();
-                wasExtensionVisible = false;
+                if (barUI.CurrentState != null)
+                    barUI.SetState(null);
+                else if (wasExtensionVisible)
+                    barUI.ResetLasts();
+
+                // Advance UserInterface.seenInput = UIInput.Sequence while CurrentState == null (zero UI work)
+                // so buffered touch events are never replayed as ghost clicks when Tools opens later.
+                barUI.Update(gameTime);
             }
+
+            wasExtensionVisible = false;
             if (Main.gameMenu || !Main.playerInventory)
             {
                 toolsOpen = false;
-                touchHoldUntilTick = 0;
+                hasToolsOpenMs = false;
+                touchHoldUntilMs = 0;
             }
             return;
         }
 
         wasExtensionVisible = true;
-        if (barUI!.CurrentState == null)
+        if (barUI!.CurrentState != barState)
+        {
+            // Drain any remaining queued touch events before attaching barState.
+            barUI.Update(gameTime);
             barUI.SetState(barState);
+        }
 
         barState!.SyncAnchor(toolsRegion);
         barUI.Update(gameTime);
 
         if (!IsToolsFresh && !barUI.MouseCaptured() && !Main.mouseLeft)
-            touchHoldUntilTick = 0;
+            touchHoldUntilMs = 0;
     }
 
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -764,17 +1036,59 @@ public class AutoChestSystem : ModSystem
             layers.Add(barLayer);
     }
 
+    internal static bool TryConsumeCooldown(
+        ref bool hasLast,
+        ref long lastMs,
+        long nowMs,
+        long cooldownMs = ActionCooldownMs)
+    {
+        if (hasLast && unchecked(nowMs - lastMs) < cooldownMs)
+            return false;
+        hasLast = true;
+        lastMs = nowMs;
+        return true;
+    }
+
     bool CheckCooldown()
     {
-        uint now = Main.GameUpdateCount;
-        if (now - lastActionTick < 10)
-            return false;
-        lastActionTick = now;
-        return true;
+        return TryConsumeCooldown(ref hasLastAction, ref lastActionMs, Environment.TickCount64, ActionCooldownMs);
+    }
+
+    static bool IsValidActivePlayer(Player player) => !player.IsNull && player.active && !player.dead;
+
+    static string SafeChestName(int chestIndex)
+    {
+        if (chestIndex < 0 || Main.chest.IsNull || chestIndex >= Main.chest.Length)
+            return "";
+        Chest c = Main.chest[chestIndex];
+        return c.IsNull ? "" : (c.name ?? "");
+    }
+
+    public static void TryRefreshRecipes()
+    {
+        if (!Main.playerInventory || Main.gameMenu || Main.dedServ)
+            return;
+        try
+        {
+            Recipe.FindRecipes(false);
+        }
+        catch
+        {
+            // Ignore recipe refresh failures cleanly.
+        }
+    }
+
+    static void NotifyInventoryOrChestMutated(Player player, AutoChestConfig cfg)
+    {
+        if (!Main.playerInventory || Main.gameMenu || Main.dedServ)
+            return;
+        TryRefreshRecipes();
+        AutoChestPlayer.SyncLocalExtendedCraftSignature(player, cfg);
     }
 
     public void RunOrganizeOrRoomAction(Player player)
     {
+        if (!IsValidActivePlayer(player)) return;
         if (player.chest != -1)
             RunOpenContainerAction(player);
         else
@@ -783,6 +1097,7 @@ public class AutoChestSystem : ModSystem
 
     public void RunOpenContainerAction(Player player)
     {
+        if (!IsValidActivePlayer(player)) return;
         if (!CheckCooldown()) return;
         AutoChestConfig cfg = Config;
         try
@@ -797,13 +1112,16 @@ public class AutoChestSystem : ModSystem
             bool named = player.chest >= 0 && cfg.AutoNameChests &&
                          ChestOrganizerService.TryAutoNameWorldChest(player.chest, player, cfg, force: false);
 
+            if (sorted)
+                NotifyInventoryOrChestMutated(player, cfg);
+
             if (sorted || named)
             {
                 PlayCue(cfg, SoundID.Grab);
                 if (sorted && named)
-                    Notify(cfg, Text("ContainerSortedNamed", Main.chest[player.chest].name ?? ""), new Color(130, 240, 170));
+                    Notify(cfg, Text("ContainerSortedNamed", SafeChestName(player.chest)), new Color(130, 240, 170));
                 else if (named)
-                    Notify(cfg, Text("ContainerNamed", Main.chest[player.chest].name ?? ""), new Color(130, 240, 170));
+                    Notify(cfg, Text("ContainerNamed", SafeChestName(player.chest)), new Color(130, 240, 170));
                 else
                     Notify(cfg, Text("ContainerSorted"), new Color(130, 240, 170));
             }
@@ -822,6 +1140,7 @@ public class AutoChestSystem : ModSystem
 
     public void RunInventoryAction(Player player)
     {
+        if (!IsValidActivePlayer(player)) return;
         if (!CheckCooldown()) return;
         AutoChestConfig cfg = Config;
         try
@@ -834,6 +1153,7 @@ public class AutoChestSystem : ModSystem
 
             if (ChestOrganizerService.SortPlayerInventory(player, cfg))
             {
+                NotifyInventoryOrChestMutated(player, cfg);
                 PlayCue(cfg, SoundID.Grab);
                 Notify(cfg, Text("InventorySorted"), new Color(130, 240, 170));
             }
@@ -852,6 +1172,7 @@ public class AutoChestSystem : ModSystem
 
     public void RunDepositAction(Player player, bool silent)
     {
+        if (!IsValidActivePlayer(player)) return;
         if (!silent && !CheckCooldown()) return;
         AutoChestConfig cfg = Config;
         try
@@ -863,22 +1184,46 @@ public class AutoChestSystem : ModSystem
                 return;
             }
 
-            if (ChestOrganizerService.IsMultiplayerClient && player.chest < 0)
+            bool isMpWithoutChest = ChestOrganizerService.IsMultiplayerClient && player.chest < 0;
+            if (isMpWithoutChest && !cfg.DepositCoinsToPiggyBank)
             {
                 if (!silent)
                     Notify(cfg, Text("MultiplayerDepositNotice"), new Color(255, 210, 120));
                 return;
             }
 
-            if (ChestOrganizerService.SmartDepositNearby(player, cfg, out int moved, out int chests, out bool blockedByFullChests))
+            if (ChestOrganizerService.SmartDepositNearby(
+                player,
+                cfg,
+                out int moved,
+                out int chests,
+                out bool blockedByFullChests,
+                out int coinsToPiggy,
+                out bool blockedByFullPiggyBank))
             {
+                NotifyInventoryOrChestMutated(player, cfg);
                 PlayCue(cfg, SoundID.Grab);
-                Notify(cfg, Text("DepositDone", moved, chests), new Color(110, 235, 255));
+                if (moved > 0 && coinsToPiggy > 0)
+                    Notify(cfg, Text("DepositDoneWithCoins", moved, chests, coinsToPiggy), new Color(110, 235, 255));
+                else if (coinsToPiggy > 0)
+                    Notify(cfg, Text("PiggyBankDepositDone", coinsToPiggy), new Color(255, 232, 120));
+                else
+                    Notify(cfg, Text("DepositDone", moved, chests), new Color(110, 235, 255));
+
+                if (!silent && blockedByFullChests)
+                    Notify(cfg, Text("ChestsFull"), new Color(255, 210, 120));
+                if (!silent && blockedByFullPiggyBank)
+                    Notify(cfg, Text("PiggyBankFull"), new Color(255, 210, 120));
             }
             else if (!silent)
             {
                 PlayCue(cfg, SoundID.MenuTick);
-                Notify(cfg, blockedByFullChests ? Text("ChestsFull") : Text("DepositNone"), blockedByFullChests ? new Color(255, 210, 120) : new Color(200, 220, 255));
+                if (blockedByFullPiggyBank)
+                    Notify(cfg, Text("PiggyBankFull"), new Color(255, 210, 120));
+                else if (isMpWithoutChest)
+                    Notify(cfg, Text("MultiplayerDepositNotice"), new Color(255, 210, 120));
+                else
+                    Notify(cfg, blockedByFullChests ? Text("ChestsFull") : Text("DepositNone"), blockedByFullChests ? new Color(255, 210, 120) : new Color(200, 220, 255));
             }
         }
         catch (Exception ex)
@@ -891,13 +1236,14 @@ public class AutoChestSystem : ModSystem
 
     public void RunRoomAction(Player player, bool forceConsolidate, bool bypassCooldown = false)
     {
+        if (!IsValidActivePlayer(player)) return;
         if (!bypassCooldown && !CheckCooldown()) return;
         AutoChestConfig cfg = Config;
         try
         {
             if (ChestOrganizerService.IsMultiplayerClient)
             {
-                if (player.chest != -1)
+                if (player.chest != -1 || (cfg.RoomActionDepositsBackpack && cfg.DepositCoinsToPiggyBank))
                 {
                     ChestOrganizerService.OrganizeNearbyChests(
                         player,
@@ -908,21 +1254,33 @@ public class AutoChestSystem : ModSystem
                         out _,
                         out int mpNamed,
                         out _,
-                        out bool mpFull);
+                        out bool mpFull,
+                        out int mpCoinsToPiggy,
+                        out bool mpPiggyFull);
 
-                    bool mpChanged = mpDeposited > 0 || mpSorted > 0 || mpNamed > 0;
+                    if (mpDeposited > 0 || mpSorted > 0 || mpCoinsToPiggy > 0)
+                        NotifyInventoryOrChestMutated(player, cfg);
+
+                    bool mpChanged = mpDeposited > 0 || mpSorted > 0 || mpNamed > 0 || mpCoinsToPiggy > 0;
                     PlayCue(cfg, mpChanged ? SoundID.Grab : SoundID.MenuTick);
                     if (mpChanged)
                     {
-                        var mpParts = new List<string>(3);
+                        var mpParts = new List<string>(4);
                         if (mpDeposited > 0) mpParts.Add(Text("PartDeposited", mpDeposited));
+                        if (mpCoinsToPiggy > 0) mpParts.Add(Text("PartCoinsPiggyBank", mpCoinsToPiggy));
                         if (mpSorted > 0) mpParts.Add(Text("PartSorted", mpSorted));
                         if (mpNamed > 0) mpParts.Add(Text("PartNamed", mpNamed));
                         Notify(cfg, Text("RoomSummary", string.Join(", ", mpParts)), new Color(130, 240, 170));
+                        if (mpFull)
+                            Notify(cfg, Text("ChestsFull"), new Color(255, 210, 120));
+                        if (mpPiggyFull)
+                            Notify(cfg, Text("PiggyBankFull"), new Color(255, 210, 120));
                     }
-                    else
+                    else if (player.chest != -1 || mpPiggyFull)
                     {
-                        Notify(cfg, mpFull ? Text("ChestsFull") : Text("NothingToChange"), mpFull ? new Color(255, 210, 120) : new Color(200, 220, 255));
+                        string msg = mpPiggyFull ? Text("PiggyBankFull") : (mpFull ? Text("ChestsFull") : Text("NothingToChange"));
+                        Color col = (mpPiggyFull || mpFull) ? new Color(255, 210, 120) : new Color(200, 220, 255);
+                        Notify(cfg, msg, col);
                     }
                 }
                 Notify(cfg, Text("MultiplayerClientNotice"), new Color(255, 210, 120));
@@ -938,31 +1296,42 @@ public class AutoChestSystem : ModSystem
                 out int stacksConsolidated,
                 out int chestsNamed,
                 out int nearbyCount,
-                out bool blockedByFullChests);
+                out bool blockedByFullChests,
+                out int coinsToPiggy,
+                out bool blockedByFullPiggyBank);
 
-            if (nearbyCount == 0)
+            if (nearbyCount == 0 && coinsToPiggy == 0 && !blockedByFullPiggyBank)
             {
                 PlayCue(cfg, SoundID.MenuTick);
                 Notify(cfg, Text("NoNearbyChests", cfg.NearbyChestRadius), new Color(255, 210, 120));
                 return;
             }
 
+            if (itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0 || coinsToPiggy > 0)
+                NotifyInventoryOrChestMutated(player, cfg);
+
             if (changed)
             {
                 PlayCue(cfg, SoundID.Grab);
-                var parts = new List<string>(4);
+                var parts = new List<string>(5);
                 if (itemsDeposited > 0) parts.Add(Text("PartDeposited", itemsDeposited));
+                if (coinsToPiggy > 0) parts.Add(Text("PartCoinsPiggyBank", coinsToPiggy));
                 if (chestsSorted > 0) parts.Add(Text("PartSorted", chestsSorted));
                 if (stacksConsolidated > 0) parts.Add(Text("PartConsolidated", stacksConsolidated));
                 if (chestsNamed > 0) parts.Add(Text("PartNamed", chestsNamed));
                 Notify(cfg, Text("RoomSummary", string.Join(", ", parts)), new Color(130, 240, 170));
                 if (blockedByFullChests)
                     Notify(cfg, Text("ChestsFull"), new Color(255, 210, 120));
+                if (blockedByFullPiggyBank)
+                    Notify(cfg, Text("PiggyBankFull"), new Color(255, 210, 120));
             }
             else
             {
                 PlayCue(cfg, SoundID.MenuTick);
-                Notify(cfg, blockedByFullChests ? Text("ChestsFull") : Text("RoomNone"), blockedByFullChests ? new Color(255, 210, 120) : new Color(200, 220, 255));
+                if (blockedByFullPiggyBank)
+                    Notify(cfg, Text("PiggyBankFull"), new Color(255, 210, 120));
+                else
+                    Notify(cfg, blockedByFullChests ? Text("ChestsFull") : Text("RoomNone"), blockedByFullChests ? new Color(255, 210, 120) : new Color(200, 220, 255));
             }
         }
         catch (Exception ex)
@@ -974,6 +1343,7 @@ public class AutoChestSystem : ModSystem
 
     public void RunNameNearbyAction(Player player, bool force)
     {
+        if (!IsValidActivePlayer(player)) return;
         if (!CheckCooldown()) return;
         AutoChestConfig cfg = Config;
         try
@@ -984,7 +1354,7 @@ public class AutoChestSystem : ModSystem
                 {
                     bool named = ChestOrganizerService.TryAutoNameWorldChest(player.chest, player, cfg, force);
                     PlayCue(cfg, named ? SoundID.Grab : SoundID.MenuTick);
-                    Notify(cfg, named ? Text("ContainerNamed", Main.chest[player.chest].name ?? "") : Text("ChestsNamedNone"), new Color(130, 240, 170));
+                    Notify(cfg, named ? Text("ContainerNamed", SafeChestName(player.chest)) : Text("ChestsNamedNone"), new Color(130, 240, 170));
                 }
                 Notify(cfg, Text("MultiplayerRenameNotice"), new Color(255, 210, 120));
                 return;
@@ -1018,6 +1388,7 @@ public class AutoChestSystem : ModSystem
 
     public void RunSearchAction(Player player, string query)
     {
+        if (!IsValidActivePlayer(player)) return;
         AutoChestConfig cfg = Config;
         try
         {
@@ -1025,12 +1396,13 @@ public class AutoChestSystem : ModSystem
             if (matches.Count == 0)
             {
                 PlayCue(cfg, SoundID.MenuTick);
-                Notify(cfg, Text("SearchNone", query), new Color(255, 210, 120));
+                // Explicit /org buscar query always outputs its response in chat even when ShowChatFeedback is off.
+                SendChat(Text("SearchNone", query), new Color(255, 210, 120));
                 return;
             }
 
             PlayCue(cfg, SoundID.Grab);
-            Notify(cfg, Text("SearchFoundHeader", matches.Count, query), new Color(255, 232, 120));
+            SendChat(Text("SearchFoundHeader", matches.Count, query), new Color(255, 232, 120));
 
             int chatLimit = Math.Min(matches.Count, 8);
             for (int i = 0; i < chatLimit; i++)
@@ -1042,7 +1414,7 @@ public class AutoChestSystem : ModSystem
             }
 
             if (matches.Count > chatLimit)
-                Notify(cfg, Text("SearchMore", matches.Count - chatLimit), new Color(180, 205, 235));
+                SendChat(Text("SearchMore", matches.Count - chatLimit), new Color(180, 205, 235));
 
             activeHighlights.Clear();
             uint expireTick = Main.GameUpdateCount + 300;
@@ -1065,7 +1437,7 @@ public class AutoChestSystem : ModSystem
         catch (Exception ex)
         {
             Mod.Logger.Error($"SearchNearbyChests failed: {ex}");
-            Notify(cfg, Text("ActionError", ex.Message), new Color(255, 110, 110));
+            SendChat(Text("ActionError", ex.Message), new Color(255, 110, 110));
         }
     }
 
@@ -1080,6 +1452,13 @@ public class AutoChestSystem : ModSystem
         {
             // Ignore audio failures cleanly.
         }
+    }
+
+    public static void SendChat(string text, Color color)
+    {
+        if (string.IsNullOrEmpty(text))
+            return;
+        Main.NewText(text, color.R, color.G, color.B);
     }
 
     public static void Notify(AutoChestConfig cfg, string text, Color color)
@@ -1103,6 +1482,10 @@ public class AutoChestSystem : ModSystem
 
 public class AutoChestPlayer : ModPlayer
 {
+    const long ExtendedCraftPollMs = 250;
+
+    static AutoChestPlayer? localInstance;
+
     int lastChest = -1;
     int openedChestSignature;
     bool openedChestSignatureValid;
@@ -1111,10 +1494,33 @@ public class AutoChestPlayer : ModPlayer
     int lastBackpackSignature;
     bool signatureInitialized;
     int lastExtendedCraftSignature;
-    uint lastExtendedCraftCheckTick;
+    bool hasExtendedCraftCheckMs;
+    long lastExtendedCraftCheckMs;
+
+    internal static void ClearLocalInstance() => localInstance = null;
+
+    internal static void SyncLocalExtendedCraftSignature(Player player, AutoChestConfig cfg)
+    {
+        AutoChestPlayer? inst = localInstance;
+        if (inst == null || !cfg.ExtendCraftingChestRange)
+            return;
+        try
+        {
+            inst.lastExtendedCraftSignature = ChestOrganizerService.ComputeExtendedCraftingChestSignature(player, cfg);
+            inst.hasExtendedCraftCheckMs = true;
+            inst.lastExtendedCraftCheckMs = Environment.TickCount64;
+        }
+        catch
+        {
+            // Ignore signature sync errors cleanly.
+        }
+    }
 
     public override void OnEnterWorld()
     {
+        if (!Player.IsNull && Player.whoAmI == Main.myPlayer)
+            localInstance = this;
+
         lastChest = Player.chest;
         openedChestSignature = lastChest >= 0 ? ChestOrganizerService.ComputeWorldChestSignature(lastChest) : 0;
         openedChestSignatureValid = lastChest >= 0;
@@ -1123,7 +1529,8 @@ public class AutoChestPlayer : ModPlayer
         lastBackpackSignature = ChestOrganizerService.ComputeBackpackSignature(Player);
         signatureInitialized = true;
         lastExtendedCraftSignature = 0;
-        lastExtendedCraftCheckTick = 0;
+        hasExtendedCraftCheckMs = false;
+        lastExtendedCraftCheckMs = 0;
     }
 
     public override IEnumerable<Item> AddMaterialsForCrafting(out ItemConsumedCallback itemConsumedCallback)
@@ -1140,88 +1547,21 @@ public class AutoChestPlayer : ModPlayer
         return items;
     }
 
+    public override void UpdateAutopause()
+    {
+        UpdateChestToggleAndRecipes();
+    }
+
     public override void PostUpdate()
     {
-        if (Main.gameMenu || Player.whoAmI != Main.myPlayer || !Player.active)
+        if (!UpdateChestToggleAndRecipes())
             return;
 
         AutoChestConfig? cfg = AutoChestConfig.Instance;
         if (cfg == null)
             return;
 
-        int currentChest = Player.chest;
-        if (currentChest != lastChest)
-        {
-            int previousChest = lastChest;
-            lastChest = currentChest;
-
-            try
-            {
-                if (previousChest != -1)
-                {
-                    bool contentsChanged = previousChest < 0 ||
-                                           !openedChestSignatureValid ||
-                                           ChestOrganizerService.ComputeWorldChestSignature(previousChest) != openedChestSignature;
-                    openedChestSignatureValid = false;
-
-                    if (cfg.AutoSortOnClose)
-                        SortContainerById(previousChest, cfg, allowUpdateExistingAutoName: contentsChanged);
-                }
-
-                if (currentChest != -1)
-                {
-                    if (cfg.AutoSortOnOpen && SortContainerById(currentChest, cfg, allowUpdateExistingAutoName: false))
-                        AutoChestSystem.PlayCue(cfg, SoundID.MenuTick);
-
-                    if (currentChest >= 0)
-                    {
-                        openedChestSignature = ChestOrganizerService.ComputeWorldChestSignature(currentChest);
-                        openedChestSignatureValid = true;
-                    }
-                    else
-                    {
-                        openedChestSignatureValid = false;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Mod.Logger.Error($"Auto-sort on chest toggle failed: {ex}");
-            }
-        }
-
-        if (Player.dead)
-            return;
-
         uint now = Main.GameUpdateCount;
-
-        // Refresh crafting recipes when station reach or extended chest set changes while inventory is open.
-        if (Main.playerInventory)
-        {
-            bool refresh = AutoChestSystem.Instance?.ConsumePendingRecipeRefresh() == true;
-            if (cfg.ExtendCraftingChestRange && now - lastExtendedCraftCheckTick >= 15)
-            {
-                lastExtendedCraftCheckTick = now;
-                int sig = ChestOrganizerService.ComputeExtendedCraftingChestSignature(Player, cfg);
-                if (sig != lastExtendedCraftSignature)
-                {
-                    lastExtendedCraftSignature = sig;
-                    refresh = true;
-                }
-            }
-
-            if (refresh)
-            {
-                try
-                {
-                    Recipe.FindRecipes(false);
-                }
-                catch
-                {
-                    // Ignore recipe refresh failures cleanly.
-                }
-            }
-        }
 
         // Debounced auto-sort backpack after picking up items (only while inventory is closed).
         if (cfg.AutoSortInventoryOnPickup && !Main.playerInventory && !ChestOrganizerService.IsMouseHoldingItem())
@@ -1276,7 +1616,104 @@ public class AutoChestPlayer : ModPlayer
         }
     }
 
-    bool SortContainerById(int chestId, AutoChestConfig cfg, bool allowUpdateExistingAutoName)
+    bool UpdateChestToggleAndRecipes()
+    {
+        if (Main.gameMenu || Player.IsNull || Player.whoAmI != Main.myPlayer || !Player.active)
+            return false;
+
+        localInstance = this;
+
+        AutoChestConfig? cfg = AutoChestConfig.Instance;
+        if (cfg == null)
+            return false;
+
+        int currentChest = Player.chest;
+        if (Player.dead)
+        {
+            // Player death force-closes any open chest; update tracking without sorting or syncing.
+            lastChest = currentChest;
+            openedChestSignatureValid = false;
+            return false;
+        }
+
+        bool containerItemsMutated = false;
+        if (currentChest != lastChest)
+        {
+            int previousChest = lastChest;
+            lastChest = currentChest;
+
+            try
+            {
+                if (previousChest != -1)
+                {
+                    bool contentsChanged = previousChest < 0 ||
+                                           !openedChestSignatureValid ||
+                                           ChestOrganizerService.ComputeWorldChestSignature(previousChest) != openedChestSignature;
+                    openedChestSignatureValid = false;
+
+                    // On a multiplayer client, the server has already closed the world chest once Player.chest
+                    // leaves previousChest; sending SyncChestItem or writing a local-only SetChestName would desync.
+                    // Personal banks (-2..-5) remain local-owned and can still be sorted safely on close.
+                    bool skipMpClosedWorldChest = previousChest >= 0 && ChestOrganizerService.IsMultiplayerClient;
+                    if (cfg.AutoSortOnClose && !skipMpClosedWorldChest)
+                    {
+                        SortContainerById(previousChest, cfg, allowUpdateExistingAutoName: contentsChanged, out bool closedSorted);
+                        containerItemsMutated |= closedSorted;
+                    }
+                }
+
+                if (currentChest != -1)
+                {
+                    if (cfg.AutoSortOnOpen)
+                    {
+                        if (SortContainerById(currentChest, cfg, allowUpdateExistingAutoName: false, out bool openedSorted))
+                            AutoChestSystem.PlayCue(cfg, SoundID.MenuTick);
+                        containerItemsMutated |= openedSorted;
+                    }
+
+                    if (currentChest >= 0)
+                    {
+                        openedChestSignature = ChestOrganizerService.ComputeWorldChestSignature(currentChest);
+                        openedChestSignatureValid = true;
+                    }
+                    else
+                    {
+                        openedChestSignatureValid = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Mod.Logger.Error($"Auto-sort on chest toggle failed: {ex}");
+            }
+        }
+
+        if (Main.playerInventory)
+        {
+            long nowMs = Environment.TickCount64;
+            bool refresh = containerItemsMutated || AutoChestSystem.Instance?.ConsumePendingRecipeRefresh() == true;
+
+            if (cfg.ExtendCraftingChestRange &&
+                (containerItemsMutated || !hasExtendedCraftCheckMs || unchecked(nowMs - lastExtendedCraftCheckMs) >= ExtendedCraftPollMs))
+            {
+                hasExtendedCraftCheckMs = true;
+                lastExtendedCraftCheckMs = nowMs;
+                int sig = ChestOrganizerService.ComputeExtendedCraftingChestSignature(Player, cfg);
+                if (sig != lastExtendedCraftSignature)
+                {
+                    lastExtendedCraftSignature = sig;
+                    refresh = true;
+                }
+            }
+
+            if (refresh)
+                AutoChestSystem.TryRefreshRecipes();
+        }
+
+        return true;
+    }
+
+    bool SortContainerById(int chestId, AutoChestConfig cfg, bool allowUpdateExistingAutoName, out bool itemsMutated)
     {
         if (chestId >= 0)
         {
@@ -1288,10 +1725,11 @@ public class AutoChestPlayer : ModPlayer
                              cfg,
                              force: false,
                              allowUpdateExisting: allowUpdateExistingAutoName);
+            itemsMutated = sorted;
             return sorted || named;
         }
 
-        return chestId switch
+        bool bankSorted = chestId switch
         {
             -2 => ChestOrganizerService.SortStorage(Player.bank, ChestOrganizerService.NetSlotBank1_0, Player, cfg),
             -3 => ChestOrganizerService.SortStorage(Player.bank2, ChestOrganizerService.NetSlotBank2_0, Player, cfg),
@@ -1299,5 +1737,7 @@ public class AutoChestPlayer : ModPlayer
             -5 => ChestOrganizerService.SortStorage(Player.bank4, ChestOrganizerService.NetSlotBank4_0, Player, cfg),
             _ => false
         };
+        itemsMutated = bankSorted;
+        return bankSorted;
     }
 }

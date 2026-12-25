@@ -191,17 +191,50 @@ public sealed class PlannedSlot<TItem>
     }
 }
 
+public readonly struct StackMergeOp<TItem>
+{
+    public TItem Destination { get; init; }
+    public TItem Source { get; init; }
+    public int Amount { get; init; }
+
+    public StackMergeOp(TItem destination, TItem source, int amount)
+    {
+        Destination = destination;
+        Source = source;
+        Amount = amount;
+    }
+}
+
+public readonly struct StackMergeSource<TItem>
+{
+    public TItem Source { get; init; }
+    public int Amount { get; init; }
+
+    public StackMergeSource(TItem source, int amount)
+    {
+        Source = source;
+        Amount = amount;
+    }
+}
+
 public sealed class SortPlan<TItem>
 {
     public PlannedSlot<TItem>[] Slots { get; }
     public List<TItem> AbsorbedItems { get; }
+    public List<StackMergeOp<TItem>> Merges { get; }
     public bool Changed { get; }
     public int MergedStacks { get; }
 
-    public SortPlan(PlannedSlot<TItem>[] slots, List<TItem> absorbedItems, bool changed, int mergedStacks)
+    public SortPlan(
+        PlannedSlot<TItem>[] slots,
+        List<TItem> absorbedItems,
+        bool changed,
+        int mergedStacks,
+        List<StackMergeOp<TItem>>? merges = null)
     {
         Slots = slots;
         AbsorbedItems = absorbedItems;
+        Merges = merges ?? new List<StackMergeOp<TItem>>();
         Changed = changed;
         MergedStacks = mergedStacks;
     }
@@ -323,6 +356,7 @@ public sealed class ChestRebalanceSlot<TItem>
     public int SourceSlot { get; init; }
     public int Type { get; init; }
     public int Prefix { get; init; }
+    public List<StackMergeSource<TItem>> MergeSources { get; init; } = new();
 }
 
 public sealed class ChestRebalancePlan<TItem>
@@ -623,8 +657,8 @@ public static class ItemClassifier
         if (f.TileIsOre || f.CreateTile == 239 || f.CreateTile == 178 || VanillaGemTypes.Contains(f.Type) || LooksLikeBarOrOreOrGem(in f))
             return ItemCategory.OresAndBars;
 
-        // Herbs and seeds (before general tiles/blocks, without misclassifying Dirt Block on tile 2).
-        if (f.CreateTile == 82 || f.CreateTile == 20 || (f.CreateTile >= 0 && LooksLikeSeedOrHerb(in f)))
+        // Herbs, seeds, acorns, gemcorns and saplings (before general tiles/blocks, without misclassifying Dirt Block on tile 2).
+        if (f.CreateTile == 82 || f.CreateTile == 20 || f.CreateTile == 590 || (f.CreateTile >= 0 && LooksLikeSeedOrHerb(in f)))
             return ItemCategory.HerbsAndSeeds;
 
         // Furniture & crafting stations (frame-important tiles, wiring/mechanisms).
@@ -692,7 +726,10 @@ public static class ItemClassifier
         return normalized.Contains("seed", StringComparison.Ordinal) ||
                normalized.Contains("semente", StringComparison.Ordinal) ||
                normalized.Contains("acorn", StringComparison.Ordinal) ||
+               normalized.Contains("gemcorn", StringComparison.Ordinal) ||
                normalized.Contains("bolota", StringComparison.Ordinal) ||
+               normalized.Contains("sapling", StringComparison.Ordinal) ||
+               normalized.Contains("muda", StringComparison.Ordinal) ||
                normalized.Contains("herb", StringComparison.Ordinal) ||
                normalized.Contains("erva", StringComparison.Ordinal);
     }
@@ -986,6 +1023,7 @@ public static class SortEngine
         var origStack = new int[count];
         var planned = new PlannedSlot<TItem>[count];
         var absorbed = new List<TItem>();
+        var merges = new List<StackMergeOp<TItem>>();
         var lockedIndices = new HashSet<int>();
         var movable = new List<SlotEntry<TItem>>(count);
         var empties = new List<SlotEntry<TItem>>();
@@ -1034,6 +1072,7 @@ public static class SortEngine
                     int transfer = Math.Min(limit - dest.Stack, src.Stack);
                     if (transfer <= 0) continue;
 
+                    merges.Add(new StackMergeOp<TItem>(dest.Item, src.Item, transfer));
                     dest.Stack += transfer;
                     src.Stack -= transfer;
                     stackModified.Add(dest.OriginalSlot);
@@ -1107,7 +1146,7 @@ public static class SortEngine
             }
         }
 
-        return new SortPlan<TItem>(planned, absorbed, changed, mergedStacks);
+        return new SortPlan<TItem>(planned, absorbed, changed, mergedStacks, merges);
     }
 
     public static ItemCategory? FindDominantCategory(IEnumerable<ItemFacts> items)
@@ -1555,6 +1594,7 @@ public static class SortEngine
         public bool NeedsClone { get; set; }
         public ItemCategory Category { get; init; }
         public int AssignedChestIndex { get; set; } = -1;
+        public List<StackMergeSource<TItem>> MergeSources { get; } = new();
 
         public RebalancePoolStack(
             TItem item,
@@ -1707,6 +1747,12 @@ public static class SortEngine
                 autoStates.Add(state);
         }
 
+        int totalRoomFree = 0;
+        for (int i = 0; i < manualStates.Count; i++)
+            totalRoomFree += manualStates[i].FreeCapacity;
+        for (int i = 0; i < autoStates.Count; i++)
+            totalRoomFree += autoStates[i].FreeCapacity;
+
         // Split any oversized chest stack (> cap) into safe chunks before merging.
         chestPool = SplitOversizedChestStacks(chestPool, cap);
 
@@ -1746,7 +1792,9 @@ public static class SortEngine
                 if (fb != 0) return fb;
                 int st = b.Stack.CompareTo(a.Stack);
                 if (st != 0) return st;
-                return a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                int cIdx = a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                if (cIdx != 0) return cIdx;
+                return a.OriginSlot.CompareTo(b.OriginSlot);
             });
 
             for (int i = 0; i < chestPool.Count; i++)
@@ -1766,6 +1814,7 @@ public static class SortEngine
 
                     int move = Math.Min(limit - dest.Stack, src.Stack);
                     if (move <= 0) continue;
+                    dest.MergeSources.Add(new StackMergeSource<TItem>(src.Item, move));
                     dest.Stack += move;
                     src.Stack -= move;
                     if (src.Stack == 0)
@@ -1776,7 +1825,13 @@ public static class SortEngine
             chestPool.RemoveAll(s => s.Stack <= 0);
         }
 
+        // Conservation pre-flight invariant: if oversized splits caused chest stacks to exceed total room capacity,
+        // abort safely and preserve all original chest/backpack slots rather than deleting any item.
+        if (chestPool.Count > totalRoomFree)
+            return BuildNoOpRebalancePlan(orderedInputs, stateByChestIndex, bpOutcomes, blockedByFull: bpOutcomes.Count > 0);
+
         // Phase 3b: Top up partial chest stacks directly from compatible backpack items (uses 0 extra chest slots).
+        // Because chestPool.Count <= totalRoomFree, every stack in chestPool is guaranteed a chest slot.
         var bpTopUpLinks = new List<(BackpackSlotOutcome Outcome, RebalancePoolStack<TItem> Target)>();
         if (options.MergeStacks && bpEntries.Count > 0 && chestPool.Count > 0)
         {
@@ -1796,6 +1851,7 @@ public static class SortEngine
                     int move = Math.Min(limit - dest.Stack, bp.RemainingStack);
                     if (move <= 0) continue;
 
+                    dest.MergeSources.Add(new StackMergeSource<TItem>(bp.Item, move));
                     dest.Stack += move;
                     bp.RemainingStack -= move;
                     bp.Outcome.RemainingStack = bp.RemainingStack;
@@ -1819,7 +1875,9 @@ public static class SortEngine
                 ItemFacts fb = b.Facts;
                 int cmp = ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
                 if (cmp != 0) return cmp;
-                return a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                int cIdx = a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                if (cIdx != 0) return cIdx;
+                return a.OriginSlot.CompareTo(b.OriginSlot);
             })).ToList());
 
         var usedChestStacks = new HashSet<RebalancePoolStack<TItem>>();
@@ -1850,14 +1908,15 @@ public static class SortEngine
                 remainingChestPool.Add(chestPool[i]);
         }
 
-        // Ensure chest-origin items NEVER get kicked to backpack if AutoManaged chests lack space:
-        // pull back any FallbackOriginChest items whose origin ManualTagged chest still has free space.
+        // Phase 4b: Guarantee 100% conservation of chest-origin stacks when remainingChestPool exceeds AutoManaged capacity
+        // (including when autoStates.Count == 0 or ManualTagged chests filled another stack's FallbackOriginChest).
         int totalAutoFree = 0;
         for (int i = 0; i < autoStates.Count; i++)
             totalAutoFree += autoStates[i].RemainingSlots;
 
         if (remainingChestPool.Count > totalAutoFree)
         {
+            // Pass 1: pull back misplaced stacks to their own FallbackOriginChest if it still has free space.
             for (int i = remainingChestPool.Count - 1; i >= 0 && remainingChestPool.Count > totalAutoFree; i--)
             {
                 RebalancePoolStack<TItem> stack = remainingChestPool[i];
@@ -1869,6 +1928,35 @@ public static class SortEngine
                     stack.AssignedChestIndex = originState.Input.ChestIndex;
                     remainingChestPool.RemoveAt(i);
                 }
+            }
+
+            // Pass 2: pull back any remaining excess stacks to their OriginChestIndex if it is a ManualTagged chest with space.
+            for (int i = remainingChestPool.Count - 1; i >= 0 && remainingChestPool.Count > totalAutoFree; i--)
+            {
+                RebalancePoolStack<TItem> stack = remainingChestPool[i];
+                if (stack.OriginChestIndex >= 0 &&
+                    stateByChestIndex.TryGetValue(stack.OriginChestIndex, out var originState) &&
+                    originState.Input.Role == ChestRole.ManualTagged &&
+                    originState.RemainingSlots > 0)
+                {
+                    originState.Assigned.Add(stack);
+                    stack.AssignedChestIndex = originState.Input.ChestIndex;
+                    remainingChestPool.RemoveAt(i);
+                }
+            }
+
+            // Pass 3: spill any remaining excess chest-origin stacks into ANY ManualTagged chest with RemainingSlots > 0
+            // (preferring matching category, then matching StorageFamily, then most free slots).
+            for (int i = remainingChestPool.Count - 1; i >= 0 && remainingChestPool.Count > totalAutoFree; i--)
+            {
+                RebalancePoolStack<TItem> stack = remainingChestPool[i];
+                RebalanceChestState<TItem>? spillTarget = PickBestManualSpillTarget(manualStates, stack.Category);
+                if (spillTarget == null)
+                    break;
+
+                spillTarget.Assigned.Add(stack);
+                stack.AssignedChestIndex = spillTarget.Input.ChestIndex;
+                remainingChestPool.RemoveAt(i);
             }
         }
 
@@ -1929,6 +2017,8 @@ public static class SortEngine
             for (int s = 0; s < cand.Sources.Count; s++)
             {
                 var (entry, take) = cand.Sources[s];
+                if (s > 0)
+                    poolStack.MergeSources.Add(new StackMergeSource<TItem>(entry.Item, take));
                 entry.RemainingStack -= take;
                 entry.Outcome.RemainingStack = entry.RemainingStack;
                 itemsDeposited += take;
@@ -1957,6 +2047,46 @@ public static class SortEngine
         if (autoStates.Count > 0 && autoPool.Count > 0)
         {
             AssignPoolToAutoChests(autoPool, autoStates, options);
+        }
+
+        // Guaranteed spill fallback for any stack still unassigned after Phase 5 (auto chests first, then manual chests).
+        for (int i = 0; i < autoPool.Count; i++)
+        {
+            RebalancePoolStack<TItem> stack = autoPool[i];
+            if (stack.AssignedChestIndex >= 0)
+                continue;
+
+            RebalanceChestState<TItem>? fallbackTarget = null;
+            for (int c = 0; c < autoStates.Count; c++)
+            {
+                if (autoStates[c].RemainingSlots > 0)
+                {
+                    fallbackTarget = autoStates[c];
+                    break;
+                }
+            }
+
+            if (fallbackTarget == null && stack.FromChest)
+                fallbackTarget = PickBestManualSpillTarget(manualStates, stack.Category);
+
+            if (fallbackTarget != null)
+            {
+                fallbackTarget.Assigned.Add(stack);
+                stack.AssignedChestIndex = fallbackTarget.Input.ChestIndex;
+            }
+        }
+
+        // Defensive conservation invariant: verify EVERY chest-origin stack and EVERY accepted backpack stack was placed.
+        // If anything could not be placed, abort and preserve original chest/backpack slots rather than deleting items.
+        for (int i = 0; i < chestPool.Count; i++)
+        {
+            if (chestPool[i].AssignedChestIndex < 0)
+                return BuildNoOpRebalancePlan(orderedInputs, stateByChestIndex, bpOutcomes, blockedByFull: true);
+        }
+        for (int i = 0; i < acceptedBpForAuto.Count; i++)
+        {
+            if (acceptedBpForAuto[i].AssignedChestIndex < 0)
+                return BuildNoOpRebalancePlan(orderedInputs, stateByChestIndex, bpOutcomes, blockedByFull: true);
         }
 
         // Link backpack outcome TargetChestIndex for transfer visualization.
@@ -1996,6 +2126,135 @@ public static class SortEngine
             ItemsDepositedFromBackpack = itemsDeposited,
             StacksMerged = stacksMerged,
             Changed = anyChanged,
+            BlockedByFullChests = blockedByFull
+        };
+    }
+
+    static RebalanceChestState<TItem>? PickBestManualSpillTarget<TItem>(
+        List<RebalanceChestState<TItem>> manualStates,
+        ItemCategory category)
+    {
+        StorageFamily family = ItemClassifier.GetStorageFamily(category);
+        RebalanceChestState<TItem>? best = null;
+        int bestRank = int.MaxValue;
+        int bestRemaining = -1;
+
+        for (int m = 0; m < manualStates.Count; m++)
+        {
+            RebalanceChestState<TItem> candidate = manualStates[m];
+            int remaining = candidate.RemainingSlots;
+            if (remaining <= 0)
+                continue;
+
+            int rank = 2;
+            if (candidate.Input.NameCategories.Contains(category))
+            {
+                rank = 0;
+            }
+            else
+            {
+                for (int c = 0; c < candidate.Input.NameCategories.Count; c++)
+                {
+                    if (ItemClassifier.GetStorageFamily(candidate.Input.NameCategories[c]) == family)
+                    {
+                        rank = 1;
+                        break;
+                    }
+                }
+            }
+
+            if (rank < bestRank || (rank == bestRank && remaining > bestRemaining))
+            {
+                best = candidate;
+                bestRank = rank;
+                bestRemaining = remaining;
+            }
+        }
+
+        return best;
+    }
+
+    static GlobalRoomRebalancePlan<TItem> BuildNoOpRebalancePlan<TItem>(
+        List<RoomChestInput<TItem>> orderedInputs,
+        Dictionary<int, RebalanceChestState<TItem>> stateByChestIndex,
+        List<BackpackSlotOutcome> bpOutcomes,
+        bool blockedByFull)
+    {
+        for (int i = 0; i < bpOutcomes.Count; i++)
+        {
+            bpOutcomes[i].RemainingStack = bpOutcomes[i].OriginalStack;
+            bpOutcomes[i].TargetChestIndex = -1;
+        }
+
+        var chestPlans = new List<ChestRebalancePlan<TItem>>(stateByChestIndex.Count);
+        for (int i = 0; i < orderedInputs.Count; i++)
+        {
+            RoomChestInput<TItem> input = orderedInputs[i];
+            if (!stateByChestIndex.ContainsKey(input.ChestIndex))
+                continue;
+
+            int capacity = input.Capacity;
+            var slots = new ChestRebalanceSlot<TItem>[capacity];
+            int itemsCount = 0;
+
+            for (int s = 0; s < capacity; s++)
+            {
+                if (s < input.Slots.Length && !input.Slots[s].IsEmpty)
+                {
+                    SlotEntry<TItem> orig = input.Slots[s];
+                    slots[s] = new ChestRebalanceSlot<TItem>
+                    {
+                        TargetSlot = s,
+                        Item = orig.Item,
+                        Stack = orig.Stack,
+                        IsEmpty = false,
+                        Locked = orig.Locked,
+                        NeedsClone = false,
+                        FromBackpack = false,
+                        SourceChestIndex = input.ChestIndex,
+                        SourceSlot = orig.OriginalSlot,
+                        Type = orig.Facts.Type,
+                        Prefix = orig.Facts.Prefix
+                    };
+                    itemsCount++;
+                }
+                else
+                {
+                    slots[s] = new ChestRebalanceSlot<TItem>
+                    {
+                        TargetSlot = s,
+                        Item = default,
+                        Stack = 0,
+                        IsEmpty = true,
+                        Locked = false,
+                        NeedsClone = false,
+                        FromBackpack = false,
+                        SourceChestIndex = -1,
+                        SourceSlot = -1,
+                        Type = 0,
+                        Prefix = 0
+                    };
+                }
+            }
+
+            chestPlans.Add(new ChestRebalancePlan<TItem>
+            {
+                ChestIndex = input.ChestIndex,
+                Role = input.Role,
+                Slots = slots,
+                Changed = false,
+                ItemsCount = itemsCount,
+                SuggestedAutoName = null
+            });
+        }
+
+        return new GlobalRoomRebalancePlan<TItem>
+        {
+            Chests = chestPlans,
+            BackpackOutcomes = bpOutcomes,
+            ItemsDepositedFromBackpack = 0,
+            StacksMerged = 0,
+            Changed = false,
             BlockedByFullChests = blockedByFull
         };
     }
@@ -2105,7 +2364,9 @@ public static class SortEngine
                 ItemFacts fb = b.Facts;
                 int cmp = ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
                 if (cmp != 0) return cmp;
-                return a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                int cIdx = a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                if (cIdx != 0) return cIdx;
+                return a.OriginSlot.CompareTo(b.OriginSlot);
             });
         }
 
@@ -2179,7 +2440,11 @@ public static class SortEngine
             {
                 ItemFacts fa = a.Facts;
                 ItemFacts fb = b.Facts;
-                return ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+                int cmp = ItemClassifier.Compare(in fa, in fb, options.Mode, options.Descending);
+                if (cmp != 0) return cmp;
+                int cIdx = a.OriginChestIndex.CompareTo(b.OriginChestIndex);
+                if (cIdx != 0) return cIdx;
+                return a.OriginSlot.CompareTo(b.OriginSlot);
             });
 
             List<RebalanceChestState<TItem>> targetChests = assignment != null && gIdx < assignment.Count
@@ -2406,7 +2671,8 @@ public static class SortEngine
                     SourceChestIndex = placed.OriginChestIndex,
                     SourceSlot = placed.OriginSlot,
                     Type = placed.Facts.Type,
-                    Prefix = placed.Facts.Prefix
+                    Prefix = placed.Facts.Prefix,
+                    MergeSources = placed.MergeSources
                 };
                 finalFacts.Add(placed.Facts);
                 itemsCount++;
@@ -2444,7 +2710,11 @@ public static class SortEngine
             if (!origEmpty)
             {
                 SlotEntry<TItem> orig = input.Slots[s];
-                if (orig.Facts.Type != target.Type ||
+                if (target.FromBackpack ||
+                    target.SourceChestIndex != input.ChestIndex ||
+                    target.SourceSlot != orig.OriginalSlot ||
+                    target.MergeSources.Count > 0 ||
+                    orig.Facts.Type != target.Type ||
                     orig.Facts.Prefix != target.Prefix ||
                     orig.Stack != target.Stack ||
                     orig.Locked != target.Locked)
@@ -2831,3 +3101,347 @@ public static class ChestNamer
         return updateAutoNamed && (isTrackedAutoNamed || IsMixedLabel(currentName) || IsAutoGeneratedName(currentName));
     }
 }
+
+public readonly struct PiggyBankSlotInput
+{
+    public int Slot { get; init; }
+    public int Type { get; init; }
+    public int Stack { get; init; }
+    public int Prefix { get; init; }
+    public bool IsEmpty { get; init; }
+    public bool Favorited { get; init; }
+
+    public PiggyBankSlotInput(int slot, int type, int stack, int prefix, bool isEmpty, bool favorited)
+    {
+        Slot = slot;
+        Type = type;
+        Stack = stack;
+        Prefix = prefix;
+        IsEmpty = isEmpty;
+        Favorited = favorited;
+    }
+}
+
+public readonly struct PlayerCoinSlotInput
+{
+    public int InventorySlot { get; init; }
+    public int Type { get; init; }
+    public int Stack { get; init; }
+    public int Prefix { get; init; }
+    public bool Favorited { get; init; }
+
+    public PlayerCoinSlotInput(int inventorySlot, int type, int stack, int prefix, bool favorited)
+    {
+        InventorySlot = inventorySlot;
+        Type = type;
+        Stack = stack;
+        Prefix = prefix;
+        Favorited = favorited;
+    }
+}
+
+public readonly struct PiggyBankSlotWrite
+{
+    public int Slot { get; init; }
+    public int Type { get; init; }
+    public int Stack { get; init; }
+    public bool ClearToAir { get; init; }
+
+    public PiggyBankSlotWrite(int slot, int type, int stack, bool clearToAir)
+    {
+        Slot = slot;
+        Type = type;
+        Stack = stack;
+        ClearToAir = clearToAir;
+    }
+}
+
+public readonly struct PlayerCoinSlotOutcome
+{
+    public int InventorySlot { get; init; }
+    public int Type { get; init; }
+    public int OriginalStack { get; init; }
+    public int RemainingStack { get; init; }
+
+    public int DepositedStack => OriginalStack - RemainingStack;
+
+    public PlayerCoinSlotOutcome(int inventorySlot, int type, int originalStack, int remainingStack)
+    {
+        InventorySlot = inventorySlot;
+        Type = type;
+        OriginalStack = originalStack;
+        RemainingStack = remainingStack;
+    }
+}
+
+public sealed class PiggyBankCoinDepositPlan
+{
+    public bool Changed { get; init; }
+    public int CoinsMoved { get; init; }
+    public long CopperValueMoved { get; init; }
+    public bool BlockedByFullPiggyBank { get; init; }
+    public List<PiggyBankSlotWrite> BankWrites { get; init; } = new();
+    public List<PlayerCoinSlotOutcome> PlayerOutcomes { get; init; } = new();
+
+    public static PiggyBankCoinDepositPlan NoOp(bool blockedByFullPiggyBank = false) => new()
+    {
+        Changed = false,
+        BlockedByFullPiggyBank = blockedByFullPiggyBank
+    };
+}
+
+/// <summary>
+/// Pure, exact copper-value-conserving planner for depositing player coins into the Piggy Bank
+/// with Terraria's 100-to-1 coin denomination conversion (Copper -> Silver -> Gold -> Platinum).
+/// </summary>
+public static class PiggyBankCoinPlanner
+{
+    public const int CopperCoinType = 71;
+    public const int SilverCoinType = 72;
+    public const int GoldCoinType = 73;
+    public const int PlatinumCoinType = 74;
+
+    public const long CopperValue = 1L;
+    public const long SilverValue = 100L;
+    public const long GoldValue = 10_000L;
+    public const long PlatinumValue = 1_000_000L;
+    public const int DefaultPlatinumMaxStack = 9999;
+
+    public static bool IsVanillaCoin(int itemType) =>
+        itemType is CopperCoinType or SilverCoinType or GoldCoinType or PlatinumCoinType;
+
+    public static long CoinUnitValue(int itemType) => itemType switch
+    {
+        CopperCoinType => CopperValue,
+        SilverCoinType => SilverValue,
+        GoldCoinType => GoldValue,
+        PlatinumCoinType => PlatinumValue,
+        _ => 0L
+    };
+
+    public static int RequiredSlots(long totalCopper, int platinumMaxStack = DefaultPlatinumMaxStack)
+    {
+        if (totalCopper <= 0)
+            return 0;
+
+        int pCap = Math.Max(1, platinumMaxStack);
+        long copper = totalCopper % 100L;
+        long rem = totalCopper / 100L;
+        long silver = rem % 100L;
+        rem /= 100L;
+        long gold = rem % 100L;
+        long platinum = rem / 100L;
+
+        long platSlots = platinum == 0 ? 0 : (platinum + pCap - 1L) / pCap;
+        long total = platSlots + (gold > 0 ? 1 : 0) + (silver > 0 ? 1 : 0) + (copper > 0 ? 1 : 0);
+        return total > int.MaxValue ? int.MaxValue : (int)total;
+    }
+
+    public static List<(int Type, int Stack)> DecomposeCoins(long totalCopper, int platinumMaxStack = DefaultPlatinumMaxStack)
+    {
+        var result = new List<(int Type, int Stack)>(4);
+        if (totalCopper <= 0)
+            return result;
+
+        int pCap = Math.Max(1, platinumMaxStack);
+        long copper = totalCopper % 100L;
+        long rem = totalCopper / 100L;
+        long silver = rem % 100L;
+        rem /= 100L;
+        long gold = rem % 100L;
+        long platinum = rem / 100L;
+
+        while (platinum > 0)
+        {
+            int chunk = (int)Math.Min(platinum, pCap);
+            result.Add((PlatinumCoinType, chunk));
+            platinum -= chunk;
+        }
+
+        if (gold > 0)
+            result.Add((GoldCoinType, (int)gold));
+        if (silver > 0)
+            result.Add((SilverCoinType, (int)silver));
+        if (copper > 0)
+            result.Add((CopperCoinType, (int)copper));
+
+        return result;
+    }
+
+    public static PiggyBankCoinDepositPlan PlanVanillaCoinDeposit(
+        IReadOnlyList<PiggyBankSlotInput> bankSlots,
+        IReadOnlyList<PlayerCoinSlotInput> playerCoins,
+        int platinumMaxStack = DefaultPlatinumMaxStack)
+    {
+        int pCap = Math.Max(1, platinumMaxStack);
+
+        var eligiblePlayer = new List<PlayerCoinSlotInput>(playerCoins.Count);
+        for (int i = 0; i < playerCoins.Count; i++)
+        {
+            PlayerCoinSlotInput pc = playerCoins[i];
+            if (pc.Favorited || pc.Stack <= 0 || pc.Prefix != 0 || !IsVanillaCoin(pc.Type))
+                continue;
+            eligiblePlayer.Add(pc);
+        }
+
+        if (eligiblePlayer.Count == 0)
+            return PiggyBankCoinDepositPlan.NoOp(blockedByFullPiggyBank: false);
+
+        var existingCoinSlots = new List<PiggyBankSlotInput>();
+        var emptySlotIndices = new List<int>();
+        long existingBankValue = 0;
+
+        for (int i = 0; i < bankSlots.Count; i++)
+        {
+            PiggyBankSlotInput bs = bankSlots[i];
+            if (bs.IsEmpty)
+            {
+                emptySlotIndices.Add(bs.Slot);
+                continue;
+            }
+
+            if (bs.Favorited || bs.Prefix != 0 || bs.Stack <= 0 || !IsVanillaCoin(bs.Type))
+                continue;
+
+            long unitVal = CoinUnitValue(bs.Type);
+            if (bs.Stack > (long.MaxValue - existingBankValue) / unitVal)
+                return PiggyBankCoinDepositPlan.NoOp(blockedByFullPiggyBank: true);
+
+            existingBankValue += (long)bs.Stack * unitVal;
+            existingCoinSlots.Add(bs);
+        }
+
+        var targetSlots = new List<int>(existingCoinSlots.Count + emptySlotIndices.Count);
+        var originalBankBySlot = new Dictionary<int, (int Type, int Stack)>(existingCoinSlots.Count);
+        for (int i = 0; i < existingCoinSlots.Count; i++)
+        {
+            targetSlots.Add(existingCoinSlots[i].Slot);
+            originalBankBySlot[existingCoinSlots[i].Slot] = (existingCoinSlots[i].Type, existingCoinSlots[i].Stack);
+        }
+        for (int i = 0; i < emptySlotIndices.Count; i++)
+            targetSlots.Add(emptySlotIndices[i]);
+
+        int capacitySlots = targetSlots.Count;
+        if (capacitySlots == 0 || RequiredSlots(existingBankValue, pCap) > capacitySlots)
+            return PiggyBankCoinDepositPlan.NoOp(blockedByFullPiggyBank: true);
+
+        // Prioritize highest-value denominations first (Platinum -> Gold -> Silver -> Copper),
+        // and prefer freeing backpack slots (< 50) before dedicated coin slots (>= 50).
+        eligiblePlayer.Sort((a, b) =>
+        {
+            int t = b.Type.CompareTo(a.Type);
+            if (t != 0) return t;
+            bool aBackpack = a.InventorySlot < 50;
+            bool bBackpack = b.InventorySlot < 50;
+            if (aBackpack != bBackpack) return aBackpack ? -1 : 1;
+            return a.InventorySlot.CompareTo(b.InventorySlot);
+        });
+
+        long currentBankValue = existingBankValue;
+        int totalCoinsMoved = 0;
+        bool anyRemaining = false;
+        var outcomes = new List<PlayerCoinSlotOutcome>(eligiblePlayer.Count);
+
+        for (int i = 0; i < eligiblePlayer.Count; i++)
+        {
+            PlayerCoinSlotInput pc = eligiblePlayer[i];
+            long unitVal = CoinUnitValue(pc.Type);
+            long maxSafeAdd = (long.MaxValue - currentBankValue) / unitVal;
+            int maxConsider = (int)Math.Min(pc.Stack, maxSafeAdd);
+            int take = 0;
+
+            if (maxConsider > 0)
+            {
+                if (RequiredSlots(currentBankValue + (long)maxConsider * unitVal, pCap) <= capacitySlots)
+                {
+                    take = maxConsider;
+                }
+                else if (pc.Type == PlatinumCoinType)
+                {
+                    long subPlat = currentBankValue % PlatinumValue;
+                    int nonPlatSlots =
+                        (subPlat % 100L > 0 ? 1 : 0) +
+                        ((subPlat / 100L) % 100L > 0 ? 1 : 0) +
+                        ((subPlat / 10_000L) % 100L > 0 ? 1 : 0);
+                    long availPlatSlots = Math.Max(0, capacitySlots - nonPlatSlots);
+                    long currentPlat = currentBankValue / PlatinumValue;
+                    long maxTotalPlat = availPlatSlots > long.MaxValue / pCap ? long.MaxValue : availPlatSlots * pCap;
+                    take = (int)Math.Clamp(maxTotalPlat - currentPlat, 0, maxConsider);
+                }
+                else
+                {
+                    // Find exact largest k <= maxConsider that fits (handles carry-up boundaries like 80G + 20G = 1P).
+                    for (int k = maxConsider - 1; k >= 1; k--)
+                    {
+                        if (RequiredSlots(currentBankValue + (long)k * unitVal, pCap) <= capacitySlots)
+                        {
+                            take = k;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (take > 0)
+            {
+                currentBankValue += (long)take * unitVal;
+                totalCoinsMoved += take;
+            }
+
+            if (take < pc.Stack)
+                anyRemaining = true;
+
+            outcomes.Add(new PlayerCoinSlotOutcome(pc.InventorySlot, pc.Type, pc.Stack, pc.Stack - take));
+        }
+
+        if (totalCoinsMoved == 0)
+            return PiggyBankCoinDepositPlan.NoOp(blockedByFullPiggyBank: anyRemaining);
+
+        List<(int Type, int Stack)> finalStacks = DecomposeCoins(currentBankValue, pCap);
+        if (finalStacks.Count > capacitySlots)
+            return PiggyBankCoinDepositPlan.NoOp(blockedByFullPiggyBank: true);
+
+        // Final value conservation verification before committing the plan.
+        long finalBankCopper = 0;
+        for (int i = 0; i < finalStacks.Count; i++)
+            finalBankCopper += (long)finalStacks[i].Stack * CoinUnitValue(finalStacks[i].Type);
+
+        long playerBeforeCopper = 0;
+        long playerAfterCopper = 0;
+        for (int i = 0; i < outcomes.Count; i++)
+        {
+            long u = CoinUnitValue(outcomes[i].Type);
+            playerBeforeCopper += (long)outcomes[i].OriginalStack * u;
+            playerAfterCopper += (long)outcomes[i].RemainingStack * u;
+        }
+
+        if (existingBankValue + playerBeforeCopper != finalBankCopper + playerAfterCopper)
+            return PiggyBankCoinDepositPlan.NoOp(blockedByFullPiggyBank: anyRemaining);
+
+        var writes = new List<PiggyBankSlotWrite>(Math.Max(finalStacks.Count, existingCoinSlots.Count));
+        for (int i = 0; i < finalStacks.Count; i++)
+        {
+            int slot = targetSlots[i];
+            var (type, stack) = finalStacks[i];
+            if (originalBankBySlot.TryGetValue(slot, out var prev) && prev.Type == type && prev.Stack == stack)
+                continue;
+            writes.Add(new PiggyBankSlotWrite(slot, type, stack, clearToAir: false));
+        }
+
+        for (int i = finalStacks.Count; i < existingCoinSlots.Count; i++)
+        {
+            writes.Add(new PiggyBankSlotWrite(existingCoinSlots[i].Slot, 0, 0, clearToAir: true));
+        }
+
+        return new PiggyBankCoinDepositPlan
+        {
+            Changed = true,
+            CoinsMoved = totalCoinsMoved,
+            CopperValueMoved = playerBeforeCopper - playerAfterCopper,
+            BlockedByFullPiggyBank = anyRemaining,
+            BankWrites = writes,
+            PlayerOutcomes = outcomes
+        };
+    }
+}
+

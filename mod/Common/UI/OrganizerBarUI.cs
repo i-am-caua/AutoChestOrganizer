@@ -1,13 +1,10 @@
 using System;
-using AutoChestOrganizerMod.Common.Configs;
 using AutoChestOrganizerMod.Common.Core;
 using AutoChestOrganizerMod.Common.Systems;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
-using Terraria.Audio;
 using Terraria.GameContent.UI.Elements;
-using Terraria.ID;
 using Terraria.UI;
 
 namespace AutoChestOrganizerMod.Common.UI;
@@ -34,6 +31,12 @@ public class OrganizerBarState : UIState
     int lastScreenH;
     bool hasAnchor;
 
+    internal string TitleText { get; private set; } = "";
+    internal string HideText { get; private set; } = "";
+    internal string RoomText { get; private set; } = "";
+    internal string DepositText { get; private set; } = "";
+    internal string OrganizeText { get; private set; } = "";
+
     public override void OnInitialize()
     {
         panel = new OrganizerExtensionPanel();
@@ -44,7 +47,8 @@ public class OrganizerBarState : UIState
         panel.BorderColor = new Color(118, 152, 220, 255);
         Append(panel);
 
-        var title = new UIText(AutoChestSystem.UIText("ExtensionTitle"), 0.68f)
+        TitleText = AutoChestSystem.UIText("ExtensionTitle");
+        var title = new UIText(TitleText, 0.68f)
         {
             IgnoresMouseInteraction = true
         };
@@ -52,8 +56,9 @@ public class OrganizerBarState : UIState
         title.Top.Set(6f, 0f);
         panel.Append(title);
 
+        HideText = AutoChestSystem.UIText("BtnHide");
         var btnHide = new BarActionButton(
-            AutoChestSystem.UIText("BtnHide"),
+            HideText,
             HideButtonWidth,
             HideButtonHeight,
             new Color(132, 48, 58, 235),
@@ -63,36 +68,51 @@ public class OrganizerBarState : UIState
         btnHide.Top.Set(4f, 0f);
         panel.Append(btnHide);
 
+        RoomText = AutoChestSystem.UIText("BtnRoom");
         var btnRoom = new BarActionButton(
-            AutoChestSystem.UIText("BtnRoom"),
+            RoomText,
             FullButtonWidth,
             PrimaryButtonHeight,
             new Color(138, 100, 38, 240),
-            () => AutoChestSystem.Instance?.RunRoomAction(Main.LocalPlayer, forceConsolidate: false),
+            () =>
+            {
+                Player p = Main.LocalPlayer;
+                if (!p.IsNull && p.active && !p.dead)
+                    AutoChestSystem.Instance?.RunRoomAction(p, forceConsolidate: false);
+            },
             textScale: 0.76f);
         btnRoom.Left.Set(SidePadding, 0f);
         btnRoom.Top.Set(28f, 0f);
         panel.Append(btnRoom);
 
+        DepositText = AutoChestSystem.UIText("BtnDeposit");
         var btnDeposit = new BarActionButton(
-            AutoChestSystem.UIText("BtnDeposit"),
+            DepositText,
             HalfButtonWidth,
             SecondaryButtonHeight,
             new Color(44, 118, 148, 235),
-            () => AutoChestSystem.Instance?.RunDepositAction(Main.LocalPlayer, silent: false),
+            () =>
+            {
+                Player p = Main.LocalPlayer;
+                if (!p.IsNull && p.active && !p.dead)
+                    AutoChestSystem.Instance?.RunDepositAction(p, silent: false);
+            },
             textScale: 0.72f);
         btnDeposit.Left.Set(SidePadding, 0f);
         btnDeposit.Top.Set(59f, 0f);
         panel.Append(btnDeposit);
 
+        OrganizeText = AutoChestSystem.UIText("BtnOrganize");
         var btnOrganize = new BarActionButton(
-            AutoChestSystem.UIText("BtnOrganize"),
+            OrganizeText,
             HalfButtonWidth,
             SecondaryButtonHeight,
             new Color(52, 92, 168, 235),
             () =>
             {
                 Player p = Main.LocalPlayer;
+                if (p.IsNull || !p.active || p.dead)
+                    return;
                 if (p.chest != -1)
                     AutoChestSystem.Instance?.RunOpenContainerAction(p);
                 else
@@ -195,9 +215,7 @@ public class BarActionButton : UIPanel
         OnLeftClick += (_, _) =>
         {
             AutoChestSystem.Instance?.ClearTouchHold();
-            AutoChestConfig cfg = AutoChestConfig.Instance;
-            if (cfg == null || cfg.PlaySounds)
-                SoundEngine.PlaySound(SoundID.MenuTick, -1, -1, 1, 0.8f, 0f);
+            // Audio feedback is handled safely inside each action via AutoChestSystem.PlayCue.
             onClick();
         };
     }

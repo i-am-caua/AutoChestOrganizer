@@ -73,6 +73,9 @@ public class AutoChestConfig : ModConfig
     [DefaultValue(true)]
     public bool RoomActionDepositsBackpack = true;
 
+    [DefaultValue(true)]
+    public bool DepositCoinsToPiggyBank = true;
+
     [Range(10, 120)]
     [Increment(5)]
     [DefaultValue(40)]

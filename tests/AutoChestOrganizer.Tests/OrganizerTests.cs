@@ -39,6 +39,10 @@ internal static class Program
         Test("SortEngine.SearchChests finds partial accent-insensitive items with cardinal directions", TestItemSearchAndDirection);
         Test("CraftingRangeHelper.IsInExtendedCraftingBand excludes vanilla 600px circle to prevent double-counting", TestCraftingExtendedBandDedup);
         Test("ChestNamer preserves overflow names, respects ManualTagged role, and blocks open-time renames", TestAutoNameStabilityAndProtection);
+        Test("PiggyBankCoinPlanner converts 100->1 denominations and conserves exact copper value", TestPiggyBankCoinDepositAndConversion);
+        Test("PiggyBankCoinPlanner respects favorited coins, existing positions, and clears merged slots", TestPiggyBankCoinFavoritesAndSlotReuse);
+        Test("PiggyBankCoinPlanner handles full/nearly-full Piggy Bank with exact partial fit & carry-up", TestPiggyBankCoinFullAndPartialFit);
+        Test("PiggyBankCoinPlanner handles Platinum overflow stacks and no-op idempotence", TestPiggyBankCoinPlatinumOverflowAndNoOp);
 
         Console.WriteLine($"Tests completed: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
@@ -987,4 +991,188 @@ internal static class Program
         };
         AssertEqual(ItemCategory.Misc, ItemClassifier.Classify(in unknownFallback), "Fallback unknown item classifies as Misc, not Armor");
     }
+
+    static List<PiggyBankSlotInput> MakeEmptyBank(int size = 40)
+    {
+        var bank = new List<PiggyBankSlotInput>(size);
+        for (int i = 0; i < size; i++)
+            bank.Add(new PiggyBankSlotInput(i, 0, 0, 0, isEmpty: true, favorited: false));
+        return bank;
+    }
+
+    static List<PiggyBankSlotInput> ApplyBankWrites(List<PiggyBankSlotInput> bank, List<PiggyBankSlotWrite> writes)
+    {
+        var next = new List<PiggyBankSlotInput>(bank);
+        foreach (var w in writes)
+        {
+            Assert(!next[w.Slot].Favorited, $"Must never write to favorited bank slot {w.Slot}");
+            next[w.Slot] = w.ClearToAir
+                ? new PiggyBankSlotInput(w.Slot, 0, 0, 0, isEmpty: true, favorited: false)
+                : new PiggyBankSlotInput(w.Slot, w.Type, w.Stack, 0, isEmpty: false, favorited: false);
+        }
+        return next;
+    }
+
+    static long SumBankCopper(List<PiggyBankSlotInput> bank)
+    {
+        long total = 0;
+        foreach (var s in bank)
+        {
+            if (!s.IsEmpty && PiggyBankCoinPlanner.IsVanillaCoin(s.Type))
+                total += (long)s.Stack * PiggyBankCoinPlanner.CoinUnitValue(s.Type);
+        }
+        return total;
+    }
+
+    static void TestPiggyBankCoinDepositAndConversion()
+    {
+        var bank = MakeEmptyBank(40);
+        // Existing coins in bank: 80 Copper, 95 Silver, 99 Gold
+        bank[36] = new PiggyBankSlotInput(36, 71, 80, 0, false, false);
+        bank[37] = new PiggyBankSlotInput(37, 72, 95, 0, false, false);
+        bank[38] = new PiggyBankSlotInput(38, 73, 99, 0, false, false);
+
+        // Player coins in both coin slots (50..53) and backpack (10..49)
+        var playerCoins = new List<PlayerCoinSlotInput>
+        {
+            new(50, 71, 30, 0, false), // 30 Copper
+            new(51, 72, 10, 0, false), // 10 Silver
+            new(52, 73, 2, 0, false),  // 2 Gold
+            new(15, 71, 5, 0, false)   // 5 Copper in backpack
+        };
+
+        long beforeCopper = SumBankCopper(bank) + 30L * 1 + 10L * 100 + 2L * 10_000 + 5L * 1;
+        PiggyBankCoinDepositPlan plan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(bank, playerCoins);
+
+        Assert(plan.Changed, "Plan should change bank and player inventory");
+        Assert(!plan.BlockedByFullPiggyBank, "Bank has plenty of room");
+        AssertEqual(47, plan.CoinsMoved, "Total coin count moved (30+10+2+5)");
+
+        var afterBank = ApplyBankWrites(bank, plan.BankWrites);
+        long remainingPlayerCopper = plan.PlayerOutcomes.Sum(o => (long)o.RemainingStack * PiggyBankCoinPlanner.CoinUnitValue(o.Type));
+        AssertEqual(0L, remainingPlayerCopper, "All player coins deposited");
+        AssertEqual(beforeCopper, SumBankCopper(afterBank) + remainingPlayerCopper, "Exact copper value conserved");
+
+        // Expected canonical total: 80+35=115C -> 15C + 1S; 95+10+1=106S -> 6S + 1G; 99+2+1=102G -> 2G + 1P.
+        AssertEqual(74, afterBank[36].Type, "Reuses slot 36 for Platinum");
+        AssertEqual(1, afterBank[36].Stack, "1 Platinum");
+        AssertEqual(73, afterBank[37].Type, "Reuses slot 37 for Gold");
+        AssertEqual(2, afterBank[37].Stack, "2 Gold");
+        AssertEqual(72, afterBank[38].Type, "Reuses slot 38 for Silver");
+        AssertEqual(6, afterBank[38].Stack, "6 Silver");
+        AssertEqual(71, afterBank[0].Type, "Places 4th denomination in first empty slot 0");
+        AssertEqual(15, afterBank[0].Stack, "15 Copper");
+    }
+
+    static void TestPiggyBankCoinFavoritesAndSlotReuse()
+    {
+        var bank = MakeEmptyBank(40);
+        // Non-coin item in slot 0, favorited Gold in slot 1, non-favorited coins in slots 10, 11, 12.
+        bank[0] = new PiggyBankSlotInput(0, 999, 5, 0, false, false);
+        bank[1] = new PiggyBankSlotInput(1, 73, 50, 0, false, favorited: true);
+        bank[10] = new PiggyBankSlotInput(10, 71, 50, 0, false, false);
+        bank[11] = new PiggyBankSlotInput(11, 72, 99, 0, false, false);
+        bank[12] = new PiggyBankSlotInput(12, 73, 99, 0, false, false);
+
+        var playerCoins = new List<PlayerCoinSlotInput>
+        {
+            new(50, 71, 50, 0, false),           // 50 Copper -> merges bank to exact 1 Platinum!
+            new(52, 73, 25, 0, favorited: true)  // Favorited Gold -> MUST stay untouched!
+        };
+
+        long bankBefore = SumBankCopper(bank);
+        PiggyBankCoinDepositPlan plan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(bank, playerCoins);
+        Assert(plan.Changed, "Should deposit non-favorited copper");
+        AssertEqual(50, plan.CoinsMoved, "Only 50 copper moved (favorited gold skipped)");
+        AssertEqual(1, plan.PlayerOutcomes.Count, "Favorited player coin not included in outcomes");
+
+        var afterBank = ApplyBankWrites(bank, plan.BankWrites);
+        AssertEqual(999, afterBank[0].Type, "Non-coin item in slot 0 untouched");
+        AssertEqual(73, afterBank[1].Type, "Favorited coin in bank slot 1 untouched");
+        AssertEqual(50, afterBank[1].Stack, "Favorited coin stack in bank slot 1 untouched");
+        AssertEqual(74, afterBank[10].Type, "Merged into 1 Platinum in slot 10");
+        AssertEqual(1, afterBank[10].Stack, "1 Platinum stack");
+        Assert(afterBank[11].IsEmpty, "Old coin slot 11 cleared to air after merge");
+        Assert(afterBank[12].IsEmpty, "Old coin slot 12 cleared to air after merge");
+        AssertEqual(bankBefore + 50L, SumBankCopper(afterBank), "Exact copper value conserved");
+    }
+
+    static void TestPiggyBankCoinFullAndPartialFit()
+    {
+        // Case 1: Completely full bank with 40 non-coin items -> blocked, 0 moved.
+        var fullBank = new List<PiggyBankSlotInput>(40);
+        for (int i = 0; i < 40; i++)
+            fullBank.Add(new PiggyBankSlotInput(i, 500 + i, 1, 0, false, false));
+
+        var pCoins = new List<PlayerCoinSlotInput> { new(52, 73, 50, 0, false) };
+        PiggyBankCoinDepositPlan fullPlan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(fullBank, pCoins);
+        Assert(!fullPlan.Changed, "Full bank with no coin slots cannot accept coins");
+        Assert(fullPlan.BlockedByFullPiggyBank, "Must report BlockedByFullPiggyBank=true");
+
+        // Case 2: 39 non-coin items + 80 Gold in slot 39 (0 empty slots). Player has 50 Gold.
+        // Depositing 20 Gold converts 80G + 20G = 100G = 1 Platinum in 1 slot, leaving 30 Gold safely in player!
+        fullBank[39] = new PiggyBankSlotInput(39, 73, 80, 0, false, false);
+        long before = SumBankCopper(fullBank) + 50L * 10_000;
+        PiggyBankCoinDepositPlan carryPlan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(fullBank, pCoins);
+        Assert(carryPlan.Changed, "Carry-up boundary should fit 20 Gold -> 1 Platinum");
+        Assert(carryPlan.BlockedByFullPiggyBank, "Remaining 30 Gold couldn't fit -> BlockedByFullPiggyBank=true");
+        AssertEqual(20, carryPlan.CoinsMoved, "Exactly 20 Gold moved");
+        AssertEqual(30, carryPlan.PlayerOutcomes[0].RemainingStack, "Exactly 30 Gold remains in player");
+        var afterCarryBank = ApplyBankWrites(fullBank, carryPlan.BankWrites);
+        AssertEqual(74, afterCarryBank[39].Type, "Slot 39 upgraded to Platinum");
+        AssertEqual(1, afterCarryBank[39].Stack, "1 Platinum in slot 39");
+        AssertEqual(before, SumBankCopper(afterCarryBank) + 30L * 10_000, "Exact copper value conserved");
+
+        // Case 3: 1 empty slot + Gold & Silver in player -> prioritizes Gold (higher value) over Silver.
+        fullBank[39] = new PiggyBankSlotInput(39, 0, 0, 0, isEmpty: true, favorited: false);
+        var multiCoins = new List<PlayerCoinSlotInput>
+        {
+            new(51, 72, 40, 0, false), // 40 Silver
+            new(52, 73, 15, 0, false)  // 15 Gold
+        };
+        PiggyBankCoinDepositPlan prioPlan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(fullBank, multiCoins);
+        Assert(prioPlan.Changed, "Gold should fit in the 1 empty slot");
+        Assert(prioPlan.BlockedByFullPiggyBank, "Silver did not fit");
+        AssertEqual(15, prioPlan.CoinsMoved, "Only 15 Gold moved");
+        var afterPrioBank = ApplyBankWrites(fullBank, prioPlan.BankWrites);
+        AssertEqual(73, afterPrioBank[39].Type, "Gold placed in slot 39");
+        AssertEqual(15, afterPrioBank[39].Stack, "15 Gold in slot 39");
+        var silverOutcome = prioPlan.PlayerOutcomes.First(o => o.Type == 72);
+        AssertEqual(40, silverOutcome.RemainingStack, "All 40 Silver remained safely in player");
+    }
+
+    static void TestPiggyBankCoinPlatinumOverflowAndNoOp()
+    {
+        // Only 2 free slots available in bank, platinumMaxStack = 9999.
+        var bank = new List<PiggyBankSlotInput>(40);
+        for (int i = 0; i < 38; i++)
+            bank.Add(new PiggyBankSlotInput(i, 500 + i, 1, 0, false, false));
+        bank.Add(new PiggyBankSlotInput(38, 74, 9990, 0, false, false));
+        bank.Add(new PiggyBankSlotInput(39, 0, 0, 0, isEmpty: true, favorited: false));
+
+        // Player has 20000 Platinum across two slots -> only 9 + 9999 = 10008 Platinum can fit!
+        var playerCoins = new List<PlayerCoinSlotInput>
+        {
+            new(12, 74, 9999, 0, false),
+            new(53, 74, 9999, 0, false)
+        };
+
+        long totalBefore = SumBankCopper(bank) + (9999L + 9999L) * 1_000_000L;
+        PiggyBankCoinDepositPlan plan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(bank, playerCoins, platinumMaxStack: 9999);
+        Assert(plan.Changed, "Should deposit partial Platinum up to 2 full stacks");
+        Assert(plan.BlockedByFullPiggyBank, "Excess Platinum remained in player");
+        AssertEqual(10008, plan.CoinsMoved, "9 + 9999 = 10008 Platinum moved");
+        var afterBank = ApplyBankWrites(bank, plan.BankWrites);
+        AssertEqual(9999, afterBank[38].Stack, "Slot 38 topped up to 9999 Platinum");
+        AssertEqual(9999, afterBank[39].Stack, "Slot 39 filled to 9999 Platinum");
+        long remCopper = plan.PlayerOutcomes.Sum(o => (long)o.RemainingStack * 1_000_000L);
+        AssertEqual(totalBefore, SumBankCopper(afterBank) + remCopper, "Exact Platinum copper conservation");
+
+        // No-op when player has only favorited coins or no coins.
+        var favOnly = new List<PlayerCoinSlotInput> { new(52, 73, 10, 0, favorited: true) };
+        PiggyBankCoinDepositPlan noOp = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(MakeEmptyBank(40), favOnly);
+        Assert(!noOp.Changed, "Favorited coins only -> Changed=false");
+        Assert(!noOp.BlockedByFullPiggyBank, "Not blocked when no eligible coins exist");
+    }
 }
+

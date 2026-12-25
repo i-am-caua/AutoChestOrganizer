@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.0.4 — 2026-12-25
+
+- **Envio automático de moedas para o Porquinho (`DepositCoinsToPiggyBank`, ativado por padrão):**
+  - Durante a organização automática (`Sala` / `/org`, `Depositar` / `/org depositar`, `Depósito automático próximo` e Quick Stack nativo integrado), moedas não favoritadas dos slots de moedas (`50–53`) e da mochila (`10–49`) agora são enviadas automaticamente para o **Porquinho (`player.bank`)** sem nunca irem para baús comuns.
+  - Detecta automaticamente qualquer Porquinho acessível: Porquinho colocado no raio de baús próximos (`TileID 29`), Porquinho aberto (`player.chest == -2`), **Cofre Voador** (`Money Trough`, `ProjectileID 525`) ou **Chester** (`ProjectileID 960`) do jogador, com animação visual de transferência e sincronização multiplayer (`SyncEquipment`).
+  - Consolidação exata de moedas com conversão automática `100 → 1` (`100 Cobre → 1 Prata → 1 Ouro → 1 Platina`) e verificação matemática de conservação total em cobre: respeita moedas favoritadas (na mochila e no Porquinho), preserva munição (`54–57`, para a Arma de Moedas), prioriza moedas de maior valor quando o Porquinho está quase cheio e nunca perde moedas se o Porquinho lotar.
+  - Moedas de mods (`IsACoin`) são empilhadas com segurança via `CanStack`/`OnStack` no Porquinho sem conversão indevida.
+
+## 2.0.3 — 2026-12-23
+
+- **Conservação garantida de 100% dos itens na reorganização global (`SortEngine.PlanGlobalRoomRebalance`):**
+  - Corrigido cenário crítico em que baús `ManualTagged` puxavam itens uns dos outros com `AutoManaged` cheios ou ausentes (`0` baús automáticos), podendo descartar pilhas excedentes. Agora o planejador valida capacidade prévia, devolve excedentes ao baú de origem ou distribui em qualquer baú `ManualTagged` com espaço livre (`PickBestManualSpillTarget`, priorizando mesma categoria → mesma `StorageFamily` → mais slots livres) e executa uma verificação final de conservação com aborto seguro (`BuildNoOpRebalancePlan`) preservando todos os slots originais se qualquer invariante for violada.
+- **Segurança de memória IL2CPP (`GameHandle`) e prevenção de crashes (`GameArray.IsNull`):**
+  - Pinagem explícita via `GameHandle` (`extendedCraftPins`) de todos os `Item` expandidos em `CollectExtendedCraftingMaterials`, evitando coleta prematura (use-after-free) pelo GC do IL2CPP durante o menu de craft, liberada na coleta seguinte e em `ClearCaches()`.
+  - Removida dependência de ponteiros não pinados de `ContentSamples.ItemsByType` (cujo `ItemLoader.KeepAlive` expira após 10s): `TryExtractSampleFacts` agora mantém cache gerenciado imutável (`sampleFactsCache`) invalidado automaticamente ao trocar o idioma.
+  - Adicionadas guardas `!IsNull` antes de `.Length` e indexação em todos os acessos a `GameArray<T>` (`Main.chest`, `chest.item`, `storage.item`, `player.adjTile`), eliminando risco de `SIGSEGV` nativo no Android.
+  - Eliminada cópia desnecessária de array gerenciado em `ReadOreFlag` (agora usa `ReadTileFlag(TileID.Sets.Ore, tileType)` diretamente em `GameArray<bool>`).
+- **Craft estendido seguro e estações aprimoradas:**
+  - `CollectExtendedCraftingMaterials` e `ComputeExtendedCraftingChestSignature` agora bloqueiam clientes multiplayer (`IsMultiplayerClient`) e validam `MutationGeneration`, limites e correspondência exata de `type`/`prefix`/`stack` no callback de consumo (`itemConsumedCallback`) antes de gravar de volta no baú, preservando `favorited` e atualizando o slot em receitas com múltiplos ingredientes.
+  - Adicionada chamada segura a `Recipe.FindRecipes(false)` (`NotifyInventoryOrChestMutated` / `TryRefreshRecipes`) após mutações de baú ou inventário com o inventário aberto, além de hash completo de `MutationGeneration`, `slot`, `type`, `stack` e `prefix` em `ComputeExtendedCraftingChestSignature`.
+  - `On_Player.AdjTiles` agora ignora varredura de bancadas quando `!Main.playerInventory` (custo zero em combate/exploração), adiciona equivalências vanilla faltantes (`Cauldron → CookingPots`, `Benches/Thrones/Toilets → Chairs`, `Dressers/AlchemyTable/WarTable → Tables`) e expande equivalências transitivas de `ModTile.AdjTiles` em busca em largura (`ExpandStationEquivalences`).
+- **Suporte completo a Autopause e correção de cliques fantasma na UI:**
+  - Cooldown de ações (`160 ms`), janela `IsToolsFresh` (`120 ms`), `touchHoldUntilMs` (`500 ms`), varredura de bancadas e checagem de craft estendido agora usam `Environment.TickCount64` (relógio real), evitando travamento quando `Main.GameUpdateCount` congela no Autopause.
+  - `AutoChestPlayer` agora sobrescreve `UpdateAutopause()` compartilhando `UpdateChestToggleAndRecipes()` com `PostUpdate()`, fazendo `AutoSortOnOpen`, `AutoSortOnClose` e atualização de receitas funcionarem normalmente com o jogo pausado.
+  - Corrigidos cliques fantasma causados pelo replay de `UIInput.Events`: `UpdateUI` desanexa o estado (`SetState(null)`) enquanto oculto e continua chamando `barUI.Update(gameTime)` para manter `seenInput` sincronizado, drenando eventos pendentes antes de reexibir o painel.
+  - Removido som duplicado não protegido em `BarActionButton`, adicionado `OnLocalizationsLoaded()` para atualizar textos da UI ao trocar de idioma em tempo real e expansão de âncora (`ExpandToolsRegionForModdedToggles`) para evitar sobreposição com toggles de outros mods.
+- **Compatibilidade com `ModItem`/`GlobalItem`, favoritos, multiplayer e qualidade de vida:**
+  - `ItemLoader.OnStack` (`OnStackSafe`) agora é invocado junto com `ItemLoader.CanStack` em todas as mesclagens de pilha, e `BuildChestRebalancePlan` compara origem `(FromBackpack, SourceChestIndex, SourceSlot, MergeSources)` para nunca confundir itens de mods com NBT diferente.
+  - Preservado `raw.favorited` em `SmartDepositNearby` e `ConsolidateNearbyChests`; baús `AutoManaged` esvaziados agora têm o nome limpo também via `TryAutoNameWorldChest`.
+  - Proteções `player.IsNull || !player.active || player.dead` em todas as ações, botões da UI e troca de baús; clientes multiplayer agora pulam `AutoSortOnClose` em baús fechados do mundo (mantendo bancos pessoais `-2..-5` funcionando).
+  - Hook do Quick Stack nativo compilado com `preferInterpretation: true` para segurança em Android, valida `whoAmI == Main.myPlayer` e faz fallback ao Quick Stack nativo quando `!RoomActionDepositsBackpack` ou não há baús gerenciáveis próximos.
+  - Corrigida classificação de Gemcorns (`TileID 590` / `gemcorn`/`sapling`/`muda`) como `HerbsAndSeeds` em PT-BR e EN-US; `/org buscar` agora sempre exibe os resultados no chat mesmo com `ShowChatFeedback` desativado; adicionadas traduções `Configs.SortMode.*.Label` e removidas chaves mortas dos arquivos `.hjson`.
+
 ## 2.0.2 — 2026-12-22
 
 - **Correção de renomeação inesperada ao abrir baús:**

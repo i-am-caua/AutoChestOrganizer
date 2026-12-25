@@ -16,7 +16,9 @@ namespace AutoChestOrganizerMod.Common.Core;
 public static class ChestOrganizerService
 {
     public const int BackpackStart = 10;
-    public const int BackpackEnd = 49; // Inclusive; never touches hotbar (0..9), coins (50..53), or ammo (54..57).
+    public const int BackpackEnd = 49; // Inclusive; never touches hotbar (0..9) or ammo (54..57).
+    public const int CoinStart = 50;
+    public const int CoinEnd = 53;     // Inclusive; dedicated coin slots (never touches ammo 54..57).
 
     // Verified Terraria 1.4.5 PlayerItemSlotID base offsets for NetMessage SyncEquipment (msgType 5).
     public const int NetSlotInventory0 = 0;
@@ -25,16 +27,44 @@ public static class ChestOrganizerService
     public const int NetSlotBank3_0 = 180; // Defender's Forge (player.chest == -4)
     public const int NetSlotBank4_0 = 220; // Void Vault (player.chest == -5)
 
+    const int TileIdPiggyBank = 29;
+    const int ProjIdFlyingPiggyBank = 525; // Money Trough
+    const int ProjIdChesterPet = 960;      // Chester
+
     const int MaxExtendedCraftingChests = 150;
     const int MaxExtendedCraftingSlots = 4000;
     const int MaxVisualTransfersPerRoom = 12;
 
     public static readonly AutoChestRegistry Registry = new();
     static readonly Dictionary<int, string> creativeGroupCache = new();
+    static readonly Dictionary<int, ItemFacts> sampleFactsCache = new();
+    static readonly List<GameHandle> extendedCraftPins = new();
+    static string cachedSampleCulture = "";
+    static int mutationGeneration;
+
+    public static int MutationGeneration => mutationGeneration;
+
+    public static void NotifyCraftingInventoryChanged()
+    {
+        unchecked
+        {
+            mutationGeneration++;
+        }
+    }
+
+    static void ReleaseExtendedCraftPins()
+    {
+        for (int i = 0; i < extendedCraftPins.Count; i++)
+            extendedCraftPins[i].Dispose();
+        extendedCraftPins.Clear();
+    }
 
     public static void ClearCaches()
     {
         creativeGroupCache.Clear();
+        sampleFactsCache.Clear();
+        cachedSampleCulture = "";
+        ReleaseExtendedCraftPins();
     }
 
     public static bool IsMultiplayerClient => Main.netMode == NetmodeID.MultiplayerClient;
@@ -55,7 +85,7 @@ public static class ChestOrganizerService
 
     public static bool IsValidWorldChest(int chestIndex, Player player, bool allowIgnored = false)
     {
-        if (chestIndex < 0 || chestIndex >= Main.maxChests || chestIndex >= Main.chest.Length)
+        if (player.IsNull || Main.chest.IsNull || chestIndex < 0 || chestIndex >= Main.maxChests || chestIndex >= Main.chest.Length)
             return false;
 
         Chest chest = Main.chest[chestIndex];
@@ -80,12 +110,18 @@ public static class ChestOrganizerService
 
     static int EffectiveChestSize(Chest chest)
     {
+        if (chest.IsNull || chest.item.IsNull)
+            return 0;
+
         int len = chest.item.Length;
         return chest.maxItems > 0 && chest.maxItems <= len ? chest.maxItems : len;
     }
 
     static int EffectiveStorageSize(InventoryStorage storage)
     {
+        if (storage.IsNull || storage.item.IsNull)
+            return 0;
+
         int len = storage.item.Length;
         return storage.maxItems > 0 && storage.maxItems <= len ? storage.maxItems : len;
     }
@@ -97,8 +133,29 @@ public static class ChestOrganizerService
 
     static bool ReadOreFlag(int tileType)
     {
-        bool[] oreSet = TileID.Sets.Ore;
-        return tileType >= 0 && tileType < oreSet.Length && oreSet[tileType];
+        return ReadTileFlag(TileID.Sets.Ore, tileType);
+    }
+
+    static string GetActiveCultureName()
+    {
+        try
+        {
+            return Language.ActiveCulture.Name ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    static void EnsureSampleCacheCulture()
+    {
+        string currentCulture = GetActiveCultureName();
+        if (!string.Equals(cachedSampleCulture, currentCulture, StringComparison.Ordinal))
+        {
+            sampleFactsCache.Clear();
+            cachedSampleCulture = currentCulture;
+        }
     }
 
     static string GetCreativeGroupName(Item template, int type)
@@ -193,21 +250,55 @@ public static class ChestOrganizerService
         if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
             return false;
 
-        if (ContentSamples.ItemsByType.TryGetValue(raw.type, out Item sample) && !sample.IsNull && sample.type == raw.type)
+        EnsureSampleCacheCulture();
+
+        // Cache immutable managed ItemFacts templates by type instead of relying on ContentSamples.ItemsByType,
+        // whose Bunny Loader ItemLoader.KeepAlive pins expire after 10 seconds (IL2CPP GC UAF hazard).
+        if (sampleFactsCache.TryGetValue(raw.type, out ItemFacts cachedTemplate))
         {
-            facts = ExtractFactsCore(sample, raw.type, raw.stack, raw.prefix, raw.favorited);
+            facts = cachedTemplate with
+            {
+                Stack = raw.stack,
+                Prefix = raw.prefix,
+                Favorited = raw.favorited
+            };
             return true;
         }
 
-        if (!chest.IsNull)
+        if (!chest.IsNull && !chest.item.IsNull && slot >= 0 && slot < EffectiveChestSize(chest))
         {
             Item expanded = chest.GetItem(slot);
-            if (!expanded.IsNull && !expanded.IsAir)
+            if (!expanded.IsNull && !expanded.IsAir && expanded.type == raw.type)
             {
                 using var pin = new GameHandle(expanded.Pointer);
-                facts = ExtractFacts(expanded);
-                return !facts.IsEmpty;
+                ItemFacts extracted = ExtractFactsCore(expanded, raw.type, raw.stack, raw.prefix, raw.favorited);
+                if (!extracted.IsEmpty)
+                {
+                    sampleFactsCache[raw.type] = extracted with { Stack = 1, Prefix = 0, Favorited = false };
+                    facts = extracted;
+                    return true;
+                }
             }
+        }
+
+        try
+        {
+            Item sample = new Item(raw.type);
+            if (!sample.IsNull && sample.type == raw.type)
+            {
+                using var pin = new GameHandle(sample.Pointer);
+                ItemFacts extracted = ExtractFactsCore(sample, raw.type, raw.stack, raw.prefix, raw.favorited);
+                if (!extracted.IsEmpty)
+                {
+                    sampleFactsCache[raw.type] = extracted with { Stack = 1, Prefix = 0, Favorited = false };
+                    facts = extracted;
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to raw ChestItem fallback if Item creation fails.
         }
 
         facts = new ItemFacts
@@ -308,6 +399,9 @@ public static class ChestOrganizerService
 
         Chest chest = Main.chest[chestIndex];
         int count = EffectiveChestSize(chest);
+        if (count <= 0)
+            return false;
+
         var handles = new List<GameHandle>(count + 1);
 
         try
@@ -340,6 +434,21 @@ public static class ChestOrganizerService
             SortPlan<Item> plan = SortEngine.PlanSort(entries, options, CanStackSafe);
             if (!plan.Changed)
                 return false;
+
+            if (chest.IsNull || chest.item.IsNull)
+                return false;
+
+            for (int i = 0; i < plan.Merges.Count; i++)
+            {
+                StackMergeOp<Item> merge = plan.Merges[i];
+                Item dst = merge.Destination;
+                Item src = merge.Source;
+                OnStackSafe(dst, src, merge.Amount);
+                if (!dst.IsNull)
+                    dst.stack = Math.Clamp(dst.stack + merge.Amount, 1, short.MaxValue);
+                if (!src.IsNull)
+                    src.stack = Math.Max(0, src.stack - merge.Amount);
+            }
 
             Item? airItem = null;
             bool syncNet = Main.netMode != NetmodeID.SinglePlayer;
@@ -374,6 +483,7 @@ public static class ChestOrganizerService
                     NetMessage.SendData(MessageID.SyncChestItem, -1, -1, default(NetworkText), chest.index, i, 0f, 0f, 0, 0, 0);
             }
 
+            NotifyCraftingInventoryChanged();
             return true;
         }
         finally
@@ -415,6 +525,9 @@ public static class ChestOrganizerService
         Player player,
         AutoChestConfig config)
     {
+        if (items.IsNull || count <= 0 || startIndex < 0 || startIndex + count > items.Length)
+            return false;
+
         var handles = new List<GameHandle>(count);
         try
         {
@@ -444,6 +557,18 @@ public static class ChestOrganizerService
             SortPlan<Item> plan = SortEngine.PlanSort(entries, options, CanStackSafe);
             if (!plan.Changed)
                 return false;
+
+            for (int i = 0; i < plan.Merges.Count; i++)
+            {
+                StackMergeOp<Item> merge = plan.Merges[i];
+                Item dst = merge.Destination;
+                Item src = merge.Source;
+                OnStackSafe(dst, src, merge.Amount);
+                if (!dst.IsNull)
+                    dst.stack = (int)Math.Clamp((long)dst.stack + merge.Amount, 1L, int.MaxValue);
+                if (!src.IsNull)
+                    src.stack = Math.Max(0, src.stack - merge.Amount);
+            }
 
             for (int i = 0; i < plan.AbsorbedItems.Count; i++)
             {
@@ -497,6 +622,7 @@ public static class ChestOrganizerService
                 }
             }
 
+            NotifyCraftingInventoryChanged();
             return true;
         }
         finally
@@ -509,6 +635,9 @@ public static class ChestOrganizerService
     public static List<int> FindNearbyChests(Player player, int radiusTiles, bool allowIgnored = false)
     {
         var found = new List<(int Index, float DistSq)>();
+        if (player.IsNull || Main.chest.IsNull)
+            return new List<int>();
+
         float maxDist = Math.Max(4, radiusTiles) * 16f;
         float maxDistSq = maxDist * maxDist;
         Vector2 playerCenter = player.Center;
@@ -535,9 +664,39 @@ public static class ChestOrganizerService
         return indices;
     }
 
+    public static bool HasManageableNearbyChest(Player player, int radiusTiles)
+    {
+        if (player.IsNull || Main.chest.IsNull)
+            return false;
+
+        List<int> nearby = FindNearbyChests(player, radiusTiles, allowIgnored: false);
+        for (int i = 0; i < nearby.Count; i++)
+        {
+            int chestIdx = nearby[i];
+            if (chestIdx < 0 || chestIdx >= Main.chest.Length)
+                continue;
+
+            Chest chest = Main.chest[chestIdx];
+            if (chest.IsNull || chest.item.IsNull)
+                continue;
+
+            ChestRole role = Registry.ClassifyChestRole(chest.x, chest.y, chest.name ?? "");
+            if (role is ChestRole.AutoManaged or ChestRole.ManualTagged)
+                return true;
+        }
+
+        return false;
+    }
+
     static DepositChestSnapshot BuildChestSnapshot(int chestIndex)
     {
+        if (Main.chest.IsNull || chestIndex < 0 || chestIndex >= Main.chest.Length)
+            return new DepositChestSnapshot { ChestIndex = chestIndex, IsIgnored = true, IsAutoOrUnnamed = false };
+
         Chest chest = Main.chest[chestIndex];
+        if (chest.IsNull || chest.item.IsNull)
+            return new DepositChestSnapshot { ChestIndex = chestIndex, IsIgnored = true, IsAutoOrUnnamed = false };
+
         int count = EffectiveChestSize(chest);
         var types = new HashSet<int>();
         var typePrefixes = new HashSet<(int, int)>();
@@ -593,33 +752,441 @@ public static class ChestOrganizerService
         };
     }
 
+    public static bool HasAccessiblePiggyBank(Player player, int radiusTiles) =>
+        TryFindAccessiblePiggyBank(player, radiusTiles, out _);
+
+    public static bool TryFindAccessiblePiggyBank(Player player, int radiusTiles, out Vector2 visualTarget)
+    {
+        visualTarget = default;
+        if (player.IsNull)
+            return false;
+
+        Vector2 playerCenter = player.Center;
+        int clampedRadius = Math.Max(4, radiusTiles);
+        float maxDist = clampedRadius * 16f;
+        float maxDistSq = maxDist * maxDist;
+        float bestDistSq = float.MaxValue;
+        bool found = false;
+
+        // 1. Check active portable Piggy Bank projectiles owned by this player (Money Trough / Chester).
+        if (!Main.projectile.IsNull)
+        {
+            int limit = Math.Min(Main.maxProjectiles, Main.projectile.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                Projectile p = Main.projectile[i];
+                if (p.IsNull || !p.active || p.owner != player.whoAmI)
+                    continue;
+                if (p.type != ProjIdFlyingPiggyBank && p.type != ProjIdChesterPet)
+                    continue;
+
+                Vector2 pCenter = p.Center;
+                float dx = pCenter.X - playerCenter.X;
+                float dy = pCenter.Y - playerCenter.Y;
+                float distSq = dx * dx + dy * dy;
+                if (distSq <= maxDistSq && distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    visualTarget = pCenter;
+                    found = true;
+                }
+            }
+        }
+
+        // 2. Check placed Piggy Bank tiles (TileID.PiggyBank = 29) within radiusTiles.
+        if (Main.maxTilesX > 2 && Main.maxTilesY > 2)
+        {
+            int px = Math.Clamp((int)(playerCenter.X / 16f), 1, Main.maxTilesX - 2);
+            int py = Math.Clamp((int)(playerCenter.Y / 16f), 1, Main.maxTilesY - 2);
+            int minX = Math.Max(1, px - clampedRadius);
+            int maxX = Math.Min(Main.maxTilesX - 2, px + clampedRadius);
+            int minY = Math.Max(1, py - clampedRadius);
+            int maxY = Math.Min(Main.maxTilesY - 2, py + clampedRadius);
+
+            for (int x = minX; x <= maxX; x++)
+            {
+                float cx = x * 16f + 8f;
+                float dx = cx - playerCenter.X;
+                float dxSq = dx * dx;
+                if (dxSq > maxDistSq || dxSq >= bestDistSq)
+                    continue;
+
+                for (int y = minY; y <= maxY; y++)
+                {
+                    float cy = y * 16f + 8f;
+                    float dy = cy - playerCenter.Y;
+                    float distSq = dxSq + dy * dy;
+                    if (distSq > maxDistSq || distSq >= bestDistSq)
+                        continue;
+
+                    Tile tile = Main.tile[x, y];
+                    if (tile.HasTile && tile.TileType == TileIdPiggyBank)
+                    {
+                        bestDistSq = distSq;
+                        visualTarget = new Vector2(cx, cy);
+                        found = true;
+                    }
+                }
+            }
+        }
+
+        // 3. Piggy Bank currently open (player.chest == -2) is always accessible.
+        if (player.chest == -2)
+        {
+            if (!found)
+                visualTarget = playerCenter;
+            return true;
+        }
+
+        return found;
+    }
+
+    public static bool DepositCoinsToPiggyBank(
+        Player player,
+        AutoChestConfig config,
+        out int coinsMoved,
+        out bool blockedByFullPiggyBank)
+    {
+        coinsMoved = 0;
+        blockedByFullPiggyBank = false;
+
+        if (!config.DepositCoinsToPiggyBank ||
+            player.IsNull ||
+            player.inventory.IsNull ||
+            player.bank.IsNull ||
+            player.bank.item.IsNull ||
+            IsMouseHoldingItem())
+        {
+            return false;
+        }
+
+        if (!TryFindAccessiblePiggyBank(player, config.NearbyChestRadius, out Vector2 visualTarget))
+            return false;
+
+        GameArray<Item> inv = player.inventory;
+        GameArray<Item> bankItems = player.bank.item;
+        int bankSize = EffectiveStorageSize(player.bank);
+        if (bankSize <= 0)
+            return false;
+
+        var handles = new List<GameHandle>(bankSize + 16);
+        try
+        {
+            var vanillaPlayerCoins = new List<PlayerCoinSlotInput>();
+            var moddedCoinSlots = new List<int>();
+            int platinumMaxStack = PiggyBankCoinPlanner.DefaultPlatinumMaxStack;
+
+            void ScanPlayerRange(int startSlot, int endInclusive)
+            {
+                int limit = Math.Min(endInclusive + 1, inv.Length);
+                for (int slot = startSlot; slot < limit; slot++)
+                {
+                    Item item = inv[slot];
+                    if (item.IsNull || item.IsAir || item.favorited)
+                        continue;
+
+                    if (PiggyBankCoinPlanner.IsVanillaCoin(item.type) && item.prefix == 0)
+                    {
+                        handles.Add(new GameHandle(item.Pointer));
+                        if (item.type == PiggyBankCoinPlanner.PlatinumCoinType && item.maxStack > 0)
+                            platinumMaxStack = item.maxStack;
+                        vanillaPlayerCoins.Add(new PlayerCoinSlotInput(slot, item.type, item.stack, item.prefix, item.favorited));
+                    }
+                    else if (item.IsACoin)
+                    {
+                        handles.Add(new GameHandle(item.Pointer));
+                        moddedCoinSlots.Add(slot);
+                    }
+                }
+            }
+
+            // Collect non-favorited coins from backpack (10..49) and dedicated coin slots (50..53).
+            // Never touches hotbar (0..9) or ammo slots (54..57, preserving Coin Gun ammo).
+            ScanPlayerRange(BackpackStart, BackpackEnd);
+            ScanPlayerRange(CoinStart, CoinEnd);
+
+            if (vanillaPlayerCoins.Count == 0 && moddedCoinSlots.Count == 0)
+                return false;
+
+            bool syncNet = Main.netMode != NetmodeID.SinglePlayer;
+
+            // Phase 1: Vanilla coins (Copper/Silver/Gold/Platinum) with exact 100-to-1 consolidation.
+            if (vanillaPlayerCoins.Count > 0)
+            {
+                var bankInputs = new List<PiggyBankSlotInput>(bankSize);
+                for (int s = 0; s < bankSize; s++)
+                {
+                    Item bItem = bankItems[s];
+                    if (bItem.IsNull || bItem.IsAir)
+                    {
+                        bankInputs.Add(new PiggyBankSlotInput(s, 0, 0, 0, isEmpty: true, favorited: false));
+                        continue;
+                    }
+
+                    handles.Add(new GameHandle(bItem.Pointer));
+                    if (bItem.type == PiggyBankCoinPlanner.PlatinumCoinType && bItem.maxStack > 0)
+                        platinumMaxStack = bItem.maxStack;
+                    bankInputs.Add(new PiggyBankSlotInput(s, bItem.type, bItem.stack, bItem.prefix, isEmpty: false, favorited: bItem.favorited));
+                }
+
+                PiggyBankCoinDepositPlan plan = PiggyBankCoinPlanner.PlanVanillaCoinDeposit(
+                    bankInputs,
+                    vanillaPlayerCoins,
+                    platinumMaxStack);
+
+                if (plan.BlockedByFullPiggyBank)
+                    blockedByFullPiggyBank = true;
+
+                if (plan.Changed)
+                {
+                    // Step 1: Write Piggy Bank slots first before clearing player coin slots.
+                    for (int i = 0; i < plan.BankWrites.Count; i++)
+                    {
+                        PiggyBankSlotWrite w = plan.BankWrites[i];
+                        if (w.ClearToAir)
+                        {
+                            Item existing = bankItems[w.Slot];
+                            if (!existing.IsNull)
+                            {
+                                ClearToAir(existing);
+                            }
+                            else
+                            {
+                                Item empty = new Item(0);
+                                ClearToAir(empty);
+                                handles.Add(new GameHandle(empty.Pointer));
+                                bankItems[w.Slot] = empty;
+                            }
+                        }
+                        else
+                        {
+                            Item existing = bankItems[w.Slot];
+                            if (!existing.IsNull && !existing.IsAir && existing.type == w.Type && existing.prefix == 0)
+                            {
+                                existing.stack = w.Stack;
+                                existing.favorited = false;
+                            }
+                            else
+                            {
+                                Item created = new Item(w.Type, w.Stack);
+                                handles.Add(new GameHandle(created.Pointer));
+                                created.stack = w.Stack;
+                                created.favorited = false;
+                                bankItems[w.Slot] = created;
+                            }
+                        }
+
+                        if (syncNet)
+                        {
+                            NetMessage.SendData(
+                                MessageID.SyncEquipment,
+                                -1,
+                                -1,
+                                default(NetworkText),
+                                player.whoAmI,
+                                NetSlotBank1_0 + w.Slot,
+                                0f,
+                                0f,
+                                0,
+                                0,
+                                0);
+                        }
+                    }
+
+                    // Step 2: Update player coin slots and emit transfer visuals.
+                    for (int i = 0; i < plan.PlayerOutcomes.Count; i++)
+                    {
+                        PlayerCoinSlotOutcome o = plan.PlayerOutcomes[i];
+                        if (o.DepositedStack <= 0)
+                            continue;
+
+                        Item playerItem = inv[o.InventorySlot];
+                        if (playerItem.IsNull)
+                            continue;
+
+                        if (o.RemainingStack <= 0)
+                            ClearToAir(playerItem);
+                        else
+                            playerItem.stack = o.RemainingStack;
+
+                        if (syncNet)
+                        {
+                            NetMessage.SendData(
+                                MessageID.SyncEquipment,
+                                -1,
+                                -1,
+                                default(NetworkText),
+                                player.whoAmI,
+                                NetSlotInventory0 + o.InventorySlot,
+                                0f,
+                                0f,
+                                0,
+                                0,
+                                0);
+                        }
+
+                        TryVisualizeTransferToPoint(player, visualTarget, o.Type);
+                    }
+
+                    coinsMoved += plan.CoinsMoved;
+                }
+            }
+
+            // Phase 2: Modded coins (or prefixed coins) stacked normally into Piggy Bank.
+            for (int m = 0; m < moddedCoinSlots.Count; m++)
+            {
+                int slot = moddedCoinSlots[m];
+                Item playerItem = inv[slot];
+                if (playerItem.IsNull || playerItem.IsAir || playerItem.favorited)
+                    continue;
+
+                int itemType = playerItem.type;
+                int lastPrefix = playerItem.prefix;
+                int limit = Math.Max(1, playerItem.maxStack);
+                int movedForSlot = 0;
+
+                // Pass 1: stack onto existing matching non-favorited stacks in Piggy Bank.
+                if (limit > 1)
+                {
+                    for (int s = 0; s < bankSize && !playerItem.IsAir && playerItem.stack > 0; s++)
+                    {
+                        Item existing = bankItems[s];
+                        if (existing.IsNull || existing.IsAir || existing.favorited)
+                            continue;
+                        if (existing.type != playerItem.type || existing.prefix != playerItem.prefix || existing.stack >= limit)
+                            continue;
+
+                        handles.Add(new GameHandle(existing.Pointer));
+                        if (!CanStackSafe(existing, playerItem))
+                            continue;
+
+                        int transfer = Math.Min(limit - existing.stack, playerItem.stack);
+                        if (transfer <= 0)
+                            continue;
+
+                        OnStackSafe(existing, playerItem, transfer);
+                        existing.stack += transfer;
+                        playerItem.stack -= transfer;
+                        movedForSlot += transfer;
+                        coinsMoved += transfer;
+
+                        if (syncNet)
+                            NetMessage.SendData(MessageID.SyncEquipment, -1, -1, default(NetworkText), player.whoAmI, NetSlotBank1_0 + s, existing.prefix, 0f, 0, 0, 0);
+
+                        if (playerItem.stack <= 0)
+                        {
+                            ClearToAir(playerItem);
+                            break;
+                        }
+                    }
+                }
+
+                // Pass 2: place remainder into empty Piggy Bank slots.
+                if (!playerItem.IsAir && playerItem.stack > 0)
+                {
+                    for (int s = 0; s < bankSize && !playerItem.IsAir && playerItem.stack > 0; s++)
+                    {
+                        Item existing = bankItems[s];
+                        if (!existing.IsNull && !existing.IsAir)
+                            continue;
+
+                        int transfer = Math.Min(limit, playerItem.stack);
+                        if (transfer <= 0)
+                            break;
+
+                        Item copy = playerItem.Clone();
+                        handles.Add(new GameHandle(copy.Pointer));
+                        copy.stack = transfer;
+                        copy.favorited = false;
+                        bankItems[s] = copy;
+
+                        playerItem.stack -= transfer;
+                        if (playerItem.stack <= 0)
+                            ClearToAir(playerItem);
+
+                        movedForSlot += transfer;
+                        coinsMoved += transfer;
+
+                        if (syncNet)
+                            NetMessage.SendData(MessageID.SyncEquipment, -1, -1, default(NetworkText), player.whoAmI, NetSlotBank1_0 + s, copy.prefix, 0f, 0, 0, 0);
+                    }
+                }
+
+                if (movedForSlot > 0)
+                {
+                    if (syncNet)
+                    {
+                        NetMessage.SendData(
+                            MessageID.SyncEquipment,
+                            -1,
+                            -1,
+                            default(NetworkText),
+                            player.whoAmI,
+                            NetSlotInventory0 + slot,
+                            playerItem.IsAir ? 0 : lastPrefix,
+                            0f,
+                            0,
+                            0,
+                            0);
+                    }
+
+                    TryVisualizeTransferToPoint(player, visualTarget, itemType);
+                }
+
+                if (!playerItem.IsAir && playerItem.stack > 0)
+                    blockedByFullPiggyBank = true;
+            }
+
+            if (coinsMoved > 0)
+                NotifyCraftingInventoryChanged();
+
+            return coinsMoved > 0;
+        }
+        finally
+        {
+            for (int i = 0; i < handles.Count; i++)
+                handles[i].Dispose();
+        }
+    }
+
     public static bool SmartDepositNearby(
         Player player,
         AutoChestConfig config,
         out int itemsMoved,
         out int chestsTouched,
         out bool blockedByFullChests,
-        bool sortAndNameTouched = true)
+        out int coinsMovedToPiggyBank,
+        out bool blockedByFullPiggyBank,
+        bool sortAndNameTouched = true,
+        bool includeCoinsToPiggyBank = true)
     {
         itemsMoved = 0;
         chestsTouched = 0;
         blockedByFullChests = false;
+        coinsMovedToPiggyBank = 0;
+        blockedByFullPiggyBank = false;
 
         if (player.IsNull || player.inventory.IsNull || IsMouseHoldingItem())
             return false;
+
+        if (includeCoinsToPiggyBank && config.DepositCoinsToPiggyBank)
+            DepositCoinsToPiggyBank(player, config, out coinsMovedToPiggyBank, out blockedByFullPiggyBank);
+
+        if (Main.chest.IsNull)
+            return coinsMovedToPiggyBank > 0;
 
         List<int> candidateChests;
         if (IsMultiplayerClient)
         {
             if (player.chest < 0 || !IsValidWorldChest(player.chest, player))
-                return false;
+                return coinsMovedToPiggyBank > 0;
             candidateChests = new List<int> { player.chest };
         }
         else
         {
             candidateChests = FindNearbyChests(player, config.NearbyChestRadius);
             if (candidateChests.Count == 0)
-                return false;
+                return coinsMovedToPiggyBank > 0;
         }
 
         var snapshots = new List<DepositChestSnapshot>(candidateChests.Count);
@@ -651,7 +1218,7 @@ public static class ChestOrganizerService
         }
 
         if (depositableSlots.Count == 0)
-            return false;
+            return coinsMovedToPiggyBank > 0;
 
         Dictionary<ItemCategory, int>? categorySeeds = config.SmartDepositFillEmptyChests
             ? SortEngine.PlanSmartCategorySeeds(
@@ -693,13 +1260,21 @@ public static class ChestOrganizerService
             for (int t = 0; t < targets.Count && !playerItem.IsAir && playerItem.stack > 0; t++)
             {
                 int chestIdx = targets[t].ChestIndex;
+                if (Main.chest.IsNull || chestIdx < 0 || chestIdx >= Main.chest.Length)
+                    continue;
+
                 Chest chest = Main.chest[chestIdx];
-                if (chest.IsNull) continue;
+                if (chest.IsNull || chest.item.IsNull)
+                    continue;
+
                 int chestSize = EffectiveChestSize(chest);
+                if (chestSize <= 0)
+                    continue;
+
                 DepositChestSnapshot snap = snapshotMap[chestIdx];
                 int movedIntoThisChest = 0;
 
-                // Pass 1: top up matching partial stacks.
+                // Pass 1: top up matching partial stacks (preserving raw.favorited).
                 int limit = Math.Min(facts.MaxStack, short.MaxValue);
                 if (limit > 1)
                 {
@@ -716,6 +1291,7 @@ public static class ChestOrganizerService
                             continue;
 
                         using var pin = new GameHandle(existing.Pointer);
+                        existing.favorited = existing.favorited || raw.favorited;
                         if (!CanStackSafe(existing, playerItem))
                             continue;
 
@@ -723,6 +1299,7 @@ public static class ChestOrganizerService
                         int transfer = Math.Min(space, playerItem.stack);
                         if (transfer <= 0) continue;
 
+                        OnStackSafe(existing, playerItem, transfer);
                         existing.stack += transfer;
                         playerItem.stack -= transfer;
                         chest.SetItem(s, existing);
@@ -815,6 +1392,9 @@ public static class ChestOrganizerService
             }
         }
 
+        if (itemsMoved > 0)
+            NotifyCraftingInventoryChanged();
+
         if (itemsMoved == 0 && depositableSlots.Count > 0)
         {
             bool sawNonIgnored = false;
@@ -854,7 +1434,7 @@ public static class ChestOrganizerService
         }
 
         chestsTouched = touchedChests.Count;
-        return itemsMoved > 0;
+        return itemsMoved > 0 || coinsMovedToPiggyBank > 0;
     }
 
     public static bool ConsolidateNearbyChests(Player player, AutoChestConfig config, out int stacksMerged, out int chestsTouched)
@@ -862,7 +1442,7 @@ public static class ChestOrganizerService
         stacksMerged = 0;
         chestsTouched = 0;
 
-        if (IsMultiplayerClient)
+        if (IsMultiplayerClient || player.IsNull || Main.chest.IsNull)
             return false;
 
         List<int> chestIndices = FindNearbyChests(player, config.NearbyChestRadius);
@@ -873,7 +1453,13 @@ public static class ChestOrganizerService
         for (int i = 0; i < chestIndices.Count; i++)
         {
             int chestIdx = chestIndices[i];
+            if (chestIdx < 0 || chestIdx >= Main.chest.Length)
+                continue;
+
             Chest chest = Main.chest[chestIdx];
+            if (chest.IsNull || chest.item.IsNull)
+                continue;
+
             if (Registry.ClassifyChestRole(chest.x, chest.y, chest.name) is ChestRole.Ignored or ChestRole.ManualProtected)
                 continue;
 
@@ -904,7 +1490,7 @@ public static class ChestOrganizerService
                     Prefix = raw.prefix,
                     Stack = raw.stack,
                     MaxStack = limit,
-                    Favorited = raw.favorited,
+                    Favorited = config.RespectFavorites && raw.favorited,
                     NameMatchesCategory = nameCats.Contains(cat)
                 });
             }
@@ -920,9 +1506,25 @@ public static class ChestOrganizerService
         for (int i = 0; i < transfers.Count; i++)
         {
             ConsolidationTransfer tr = transfers[i];
+            if (Main.chest.IsNull ||
+                tr.SourceChestIndex < 0 || tr.SourceChestIndex >= Main.chest.Length ||
+                tr.TargetChestIndex < 0 || tr.TargetChestIndex >= Main.chest.Length)
+                continue;
+
             Chest srcChest = Main.chest[tr.SourceChestIndex];
             Chest dstChest = Main.chest[tr.TargetChestIndex];
-            if (srcChest.IsNull || dstChest.IsNull)
+            if (srcChest.IsNull || srcChest.item.IsNull || dstChest.IsNull || dstChest.item.IsNull)
+                continue;
+
+            if (tr.SourceSlot < 0 || tr.SourceSlot >= EffectiveChestSize(srcChest) ||
+                tr.TargetSlot < 0 || tr.TargetSlot >= EffectiveChestSize(dstChest))
+                continue;
+
+            ChestItem srcRaw = srcChest.item[tr.SourceSlot];
+            ChestItem dstRaw = dstChest.item[tr.TargetSlot];
+            if (srcRaw.IsAir || dstRaw.IsAir)
+                continue;
+            if (config.RespectFavorites && (srcRaw.favorited || dstRaw.favorited))
                 continue;
 
             Item srcItem = srcChest.GetItem(tr.SourceSlot);
@@ -932,6 +1534,11 @@ public static class ChestOrganizerService
 
             using var pinSrc = new GameHandle(srcItem.Pointer);
             using var pinDst = new GameHandle(dstItem.Pointer);
+
+            srcItem.favorited = srcItem.favorited || srcRaw.favorited;
+            dstItem.favorited = dstItem.favorited || dstRaw.favorited;
+            if (config.RespectFavorites && (srcItem.favorited || dstItem.favorited))
+                continue;
 
             if (srcItem.type != dstItem.type || srcItem.prefix != dstItem.prefix)
                 continue;
@@ -943,6 +1550,7 @@ public static class ChestOrganizerService
             if (actualMove <= 0)
                 continue;
 
+            OnStackSafe(dstItem, srcItem, actualMove);
             dstItem.stack += actualMove;
             srcItem.stack -= actualMove;
             dstChest.SetItem(tr.TargetSlot, dstItem);
@@ -964,6 +1572,9 @@ public static class ChestOrganizerService
             touched.Add(tr.TargetChestIndex);
         }
 
+        if (touched.Count > 0)
+            NotifyCraftingInventoryChanged();
+
         chestsTouched = touched.Count;
         return touched.Count > 0;
     }
@@ -979,6 +1590,9 @@ public static class ChestOrganizerService
             return false;
 
         Chest chest = Main.chest[chestIndex];
+        if (chest.IsNull || chest.item.IsNull)
+            return false;
+
         string currentName = chest.name ?? "";
         ChestRole role = Registry.ClassifyChestRole(chest.x, chest.y, currentName);
         if (!ChestNamer.CanAutoRenameRole(role, currentName, config.UpdateAutoNamedChests, force, allowUpdateExisting))
@@ -1010,7 +1624,16 @@ public static class ChestOrganizerService
 
         string? suggested = ChestNamer.SuggestName(factsList, IsPortugueseCulture());
         if (string.IsNullOrEmpty(suggested))
+        {
+            if (currentName.Length > 0 &&
+                (force || (role == ChestRole.AutoManaged && config.UpdateAutoNamedChests && allowUpdateExisting)))
+            {
+                SetChestName(chest, player, "");
+                Registry.Remove(chest.x, chest.y);
+                return true;
+            }
             return false;
+        }
 
         suggested = ChestNamer.ResolveAutoName(currentName, suggested);
 
@@ -1075,6 +1698,9 @@ public static class ChestOrganizerService
         chestsNamed = 0;
         blockedByFullChests = false;
 
+        if (player.IsNull || Main.chest.IsNull)
+            return false;
+
         var handles = new List<GameHandle>(nearby.Count * 16);
         try
         {
@@ -1082,6 +1708,9 @@ public static class ChestOrganizerService
             for (int i = 0; i < nearby.Count; i++)
             {
                 int chestIdx = nearby[i];
+                if (chestIdx < 0 || chestIdx >= Main.chest.Length)
+                    continue;
+
                 Chest chest = Main.chest[chestIdx];
                 if (chest.IsNull || chest.item.IsNull)
                     continue;
@@ -1092,6 +1721,9 @@ public static class ChestOrganizerService
                     continue;
 
                 int size = EffectiveChestSize(chest);
+                if (size <= 0)
+                    continue;
+
                 var slots = new SlotEntry<Item>[size];
 
                 for (int s = 0; s < size; s++)
@@ -1166,18 +1798,54 @@ public static class ChestOrganizerService
             Item? airItem = null;
             bool syncNet = Main.netMode != NetmodeID.SinglePlayer;
 
-            // Step 1: Write all chest changes before modifying backpack slots (prevents any pointer aliasing).
+            // Step 1a: Clone backpack/split items and invoke ItemLoader.OnStack before mutating any item stacks.
+            var preparedClones = new Dictionary<(int ChestIdx, int Slot), Item>();
             for (int c = 0; c < plan.Chests.Count; c++)
             {
                 ChestRebalancePlan<Item> chestPlan = plan.Chests[c];
                 if (!chestPlan.Changed)
                     continue;
 
-                Chest chest = Main.chest[chestPlan.ChestIndex];
-                if (chest.IsNull)
+                int size = chestPlan.Slots.Length;
+                for (int s = 0; s < size; s++)
+                {
+                    ChestRebalanceSlot<Item> target = chestPlan.Slots[s];
+                    if (target.Locked || target.IsEmpty || target.Item.IsNull)
+                        continue;
+
+                    Item destItem = target.Item;
+                    if (target.FromBackpack || target.NeedsClone)
+                    {
+                        destItem = target.Item.Clone();
+                        handles.Add(new GameHandle(destItem.Pointer));
+                        destItem.favorited = false;
+                        preparedClones[(chestPlan.ChestIndex, s)] = destItem;
+                    }
+
+                    for (int m = 0; m < target.MergeSources.Count; m++)
+                    {
+                        StackMergeSource<Item> src = target.MergeSources[m];
+                        OnStackSafe(destItem, src.Source, src.Amount);
+                    }
+                }
+            }
+
+            // Step 1b: Write all chest changes before modifying backpack slots (prevents any pointer aliasing).
+            for (int c = 0; c < plan.Chests.Count; c++)
+            {
+                ChestRebalancePlan<Item> chestPlan = plan.Chests[c];
+                if (!chestPlan.Changed)
                     continue;
 
-                int size = chestPlan.Slots.Length;
+                if (Main.chest.IsNull || chestPlan.ChestIndex < 0 || chestPlan.ChestIndex >= Main.chest.Length)
+                    continue;
+
+                Chest chest = Main.chest[chestPlan.ChestIndex];
+                if (chest.IsNull || chest.item.IsNull)
+                    continue;
+
+                int effectiveSize = EffectiveChestSize(chest);
+                int size = Math.Min(chestPlan.Slots.Length, effectiveSize);
                 for (int s = 0; s < size; s++)
                 {
                     ChestRebalanceSlot<Item> target = chestPlan.Slots[s];
@@ -1199,10 +1867,8 @@ public static class ChestOrganizerService
                     else
                     {
                         int clampedStack = Math.Clamp(target.Stack, 1, short.MaxValue);
-                        if (target.FromBackpack || target.NeedsClone)
+                        if (preparedClones.TryGetValue((chestPlan.ChestIndex, s), out Item copy))
                         {
-                            Item copy = target.Item.Clone();
-                            handles.Add(new GameHandle(copy.Pointer));
                             copy.stack = clampedStack;
                             copy.favorited = false;
                             chest.SetItem(s, copy);
@@ -1262,6 +1928,7 @@ public static class ChestOrganizerService
                     }
 
                     if (visualCount < MaxVisualTransfersPerRoom &&
+                        !Main.chest.IsNull &&
                         outcome.TargetChestIndex >= 0 &&
                         outcome.TargetChestIndex < Main.chest.Length)
                     {
@@ -1276,12 +1943,15 @@ public static class ChestOrganizerService
             }
 
             // Step 3: Update names on AutoManaged chests only.
-            if (config.AutoNameChests)
+            if (config.AutoNameChests && !Main.chest.IsNull)
             {
                 for (int c = 0; c < plan.Chests.Count; c++)
                 {
                     ChestRebalancePlan<Item> chestPlan = plan.Chests[c];
                     if (chestPlan.Role != ChestRole.AutoManaged || chestPlan.SuggestedAutoName == null)
+                        continue;
+
+                    if (chestPlan.ChestIndex < 0 || chestPlan.ChestIndex >= Main.chest.Length)
                         continue;
 
                     Chest chest = Main.chest[chestPlan.ChestIndex];
@@ -1324,6 +1994,9 @@ public static class ChestOrganizerService
             stacksConsolidated = plan.StacksMerged;
             blockedByFullChests = plan.BlockedByFullChests;
 
+            if (itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0)
+                NotifyCraftingInventoryChanged();
+
             return itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0 || chestsNamed > 0;
         }
         finally
@@ -1342,7 +2015,9 @@ public static class ChestOrganizerService
         out int stacksConsolidated,
         out int chestsNamed,
         out int nearbyCount,
-        out bool blockedByFullChests)
+        out bool blockedByFullChests,
+        out int coinsMovedToPiggyBank,
+        out bool blockedByFullPiggyBank)
     {
         itemsDeposited = 0;
         chestsSorted = 0;
@@ -1350,6 +2025,11 @@ public static class ChestOrganizerService
         chestsNamed = 0;
         nearbyCount = 0;
         blockedByFullChests = false;
+        coinsMovedToPiggyBank = 0;
+        blockedByFullPiggyBank = false;
+
+        if (config.RoomActionDepositsBackpack && config.DepositCoinsToPiggyBank && !IsMouseHoldingItem())
+            DepositCoinsToPiggyBank(player, config, out coinsMovedToPiggyBank, out blockedByFullPiggyBank);
 
         if (IsMultiplayerClient)
         {
@@ -1357,24 +2037,35 @@ public static class ChestOrganizerService
             {
                 nearbyCount = 1;
                 if (player.chest >= 0 && config.RoomActionDepositsBackpack && !IsMouseHoldingItem())
-                    SmartDepositNearby(player, config, out itemsDeposited, out _, out blockedByFullChests, sortAndNameTouched: false);
+                {
+                    SmartDepositNearby(
+                        player,
+                        config,
+                        out itemsDeposited,
+                        out _,
+                        out blockedByFullChests,
+                        out _,
+                        out _,
+                        sortAndNameTouched: false,
+                        includeCoinsToPiggyBank: false);
+                }
                 if (SortOpenContainer(player, config))
                     chestsSorted = 1;
                 if (player.chest >= 0 && config.AutoNameChests && TryAutoNameWorldChest(player.chest, player, config, force: false))
                     chestsNamed = 1;
-                return itemsDeposited > 0 || chestsSorted > 0 || chestsNamed > 0;
+                return itemsDeposited > 0 || chestsSorted > 0 || chestsNamed > 0 || coinsMovedToPiggyBank > 0;
             }
-            return false;
+            return coinsMovedToPiggyBank > 0;
         }
 
         List<int> nearby = FindNearbyChests(player, config.NearbyChestRadius);
         nearbyCount = nearby.Count;
         if (nearby.Count == 0)
-            return false;
+            return coinsMovedToPiggyBank > 0;
 
         if (config.GlobalRoomRebalance)
         {
-            return RebalanceRoom(
+            bool rebalanced = RebalanceRoom(
                 player,
                 config,
                 nearby,
@@ -1383,10 +2074,22 @@ public static class ChestOrganizerService
                 out stacksConsolidated,
                 out chestsNamed,
                 out blockedByFullChests);
+            return rebalanced || coinsMovedToPiggyBank > 0;
         }
 
         if (config.RoomActionDepositsBackpack && !IsMouseHoldingItem())
-            SmartDepositNearby(player, config, out itemsDeposited, out _, out blockedByFullChests, sortAndNameTouched: false);
+        {
+            SmartDepositNearby(
+                player,
+                config,
+                out itemsDeposited,
+                out _,
+                out blockedByFullChests,
+                out _,
+                out _,
+                sortAndNameTouched: false,
+                includeCoinsToPiggyBank: false);
+        }
 
         if (forceConsolidate || config.ConsolidateAcrossChests)
             ConsolidateNearbyChests(player, config, out stacksConsolidated, out _);
@@ -1400,12 +2103,12 @@ public static class ChestOrganizerService
                 chestsNamed++;
         }
 
-        return itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0 || chestsNamed > 0;
+        return itemsDeposited > 0 || chestsSorted > 0 || stacksConsolidated > 0 || chestsNamed > 0 || coinsMovedToPiggyBank > 0;
     }
 
     public static List<ItemSearchMatch> SearchNearbyChests(Player player, AutoChestConfig config, string query)
     {
-        if (player.IsNull || string.IsNullOrWhiteSpace(query))
+        if (player.IsNull || Main.chest.IsNull || string.IsNullOrWhiteSpace(query))
             return new List<ItemSearchMatch>();
 
         List<int> candidates;
@@ -1425,6 +2128,9 @@ public static class ChestOrganizerService
         for (int i = 0; i < candidates.Count; i++)
         {
             int chestIdx = candidates[i];
+            if (chestIdx < 0 || chestIdx >= Main.chest.Length)
+                continue;
+
             Chest chest = Main.chest[chestIdx];
             if (chest.IsNull || chest.item.IsNull)
                 continue;
@@ -1465,8 +2171,9 @@ public static class ChestOrganizerService
         out ModPlayer.ItemConsumedCallback? itemConsumedCallback)
     {
         itemConsumedCallback = null;
+        ReleaseExtendedCraftPins();
 
-        if (Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active)
+        if (IsMultiplayerClient || Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active || Main.chest.IsNull)
             return Array.Empty<Item>();
 
         if (!config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
@@ -1480,7 +2187,7 @@ public static class ChestOrganizerService
         int limit = Math.Min(Main.maxChests, Main.chest.Length);
 
         var materials = new List<Item>();
-        var slotMap = new List<(int ChestIndex, int Slot)>();
+        var slotMap = new List<(int ChestIndex, int Slot, int ExpectedType, int ExpectedPrefix, int ExpectedStack)>();
         int chestsAdded = 0;
 
         for (int i = 0; i < limit && chestsAdded < MaxExtendedCraftingChests && materials.Count < MaxExtendedCraftingSlots; i++)
@@ -1507,8 +2214,10 @@ public static class ChestOrganizerService
                 if (expanded.IsNull || expanded.IsAir)
                     continue;
 
+                extendedCraftPins.Add(new GameHandle(expanded.Pointer));
+                expanded.favorited = expanded.favorited || raw.favorited;
                 materials.Add(expanded);
-                slotMap.Add((i, s));
+                slotMap.Add((i, s, raw.type, raw.prefix, raw.stack));
                 anyFromChest = true;
             }
 
@@ -1517,23 +2226,51 @@ public static class ChestOrganizerService
         }
 
         if (materials.Count == 0)
+        {
+            ReleaseExtendedCraftPins();
             return Array.Empty<Item>();
+        }
+
+        int capturedGeneration = mutationGeneration;
 
         itemConsumedCallback = (item, index) =>
         {
+            if (IsMultiplayerClient || mutationGeneration != capturedGeneration || item.IsNull || Main.chest.IsNull)
+                return;
+
             if ((uint)index >= (uint)slotMap.Count)
                 return;
 
-            var (chestIdx, slot) = slotMap[index];
-            if (chestIdx < 0 || chestIdx >= Main.chest.Length)
+            var (chestIdx, slot, expectedType, expectedPrefix, expectedStack) = slotMap[index];
+            if (chestIdx < 0 || chestIdx >= Main.maxChests || chestIdx >= Main.chest.Length)
                 return;
 
             Chest targetChest = Main.chest[chestIdx];
-            if (targetChest.IsNull)
+            if (targetChest.IsNull || targetChest.item.IsNull)
                 return;
 
+            if (slot < 0 || slot >= EffectiveChestSize(targetChest))
+                return;
+
+            ChestItem currentRaw = targetChest.item[slot];
+            if (currentRaw.IsAir ||
+                currentRaw.type != expectedType ||
+                currentRaw.prefix != expectedPrefix ||
+                currentRaw.stack != expectedStack)
+            {
+                return;
+            }
+
+            if (item.IsAir)
+                item.favorited = false;
+            else
+                item.favorited = item.favorited || currentRaw.favorited;
+
             targetChest.SetItem(slot, item);
-            if ((Main.netMode & NetmodeID.MultiplayerClient) != 0)
+            int newStack = item.IsAir ? 0 : item.stack;
+            slotMap[index] = (chestIdx, slot, expectedType, expectedPrefix, newStack);
+
+            if ((Main.netMode & NetmodeID.Server) != 0)
                 NetMessage.SendData(MessageID.SyncChestItem, -1, -1, default(NetworkText), chestIdx, slot, 0f, 0f, 0, 0, 0);
         };
 
@@ -1542,7 +2279,10 @@ public static class ChestOrganizerService
 
     public static int ComputeExtendedCraftingChestSignature(Player player, AutoChestConfig config)
     {
-        if (Main.gameMenu || player.IsNull || !config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
+        if (IsMultiplayerClient || Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active || Main.chest.IsNull)
+            return 0;
+
+        if (!config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
             return 0;
 
         float posX = player.position.X;
@@ -1555,7 +2295,11 @@ public static class ChestOrganizerService
         unchecked
         {
             int hash = 17;
-            for (int i = 0; i < limit; i++)
+            hash = hash * 31 + mutationGeneration;
+            int chestsSeen = 0;
+            int slotsSeen = 0;
+
+            for (int i = 0; i < limit && chestsSeen < MaxExtendedCraftingChests && slotsSeen < MaxExtendedCraftingSlots; i++)
             {
                 if (i == player.chest || !IsValidWorldChest(i, player, allowIgnored: false))
                     continue;
@@ -1565,17 +2309,27 @@ public static class ChestOrganizerService
                     continue;
 
                 int size = EffectiveChestSize(chest);
-                int occupied = 0;
-                for (int s = 0; s < size; s++)
-                {
-                    if (!chest.item[s].IsAir)
-                        occupied++;
-                }
-
+                bool anyInChest = false;
                 hash = hash * 31 + i;
                 hash = hash * 31 + chest.x;
                 hash = hash * 31 + chest.y;
-                hash = hash * 31 + occupied;
+
+                for (int s = 0; s < size && slotsSeen < MaxExtendedCraftingSlots; s++)
+                {
+                    ChestItem raw = chest.item[s];
+                    if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
+                        continue;
+
+                    anyInChest = true;
+                    slotsSeen++;
+                    hash = hash * 31 + s;
+                    hash = hash * 31 + raw.type;
+                    hash = hash * 31 + raw.stack;
+                    hash = hash * 31 + raw.prefix;
+                }
+
+                if (anyInChest)
+                    chestsSeen++;
             }
             return hash;
         }
@@ -1653,12 +2407,31 @@ public static class ChestOrganizerService
         }
     }
 
+    public static void OnStackSafe(Item destination, Item source, int amount)
+    {
+        if (destination.IsNull || source.IsNull || amount <= 0)
+            return;
+
+        try
+        {
+            ItemLoader.OnStack(destination, source, amount);
+        }
+        catch
+        {
+            // Never abort container operations if a third-party ModItem/GlobalItem.OnStack throws.
+        }
+    }
+
     static void TryVisualizeTransfer(Player player, Chest chest, int itemType)
+    {
+        TryVisualizeTransferToPoint(player, new Vector2(chest.x * 16f + 16f, chest.y * 16f + 16f), itemType);
+    }
+
+    static void TryVisualizeTransferToPoint(Player player, Vector2 targetWorldPos, int itemType)
     {
         try
         {
-            Vector2 chestPos = new Vector2(chest.x * 16f + 16f, chest.y * 16f + 16f);
-            Chest.VisualizeChestTransfer(player.Center, chestPos, itemType, Chest.ItemTransferVisualizationSettings.PlayerToChest);
+            Chest.VisualizeChestTransfer(player.Center, targetWorldPos, itemType, Chest.ItemTransferVisualizationSettings.PlayerToChest);
         }
         catch
         {

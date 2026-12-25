@@ -1,3 +1,4 @@
+using AutoChestOrganizerMod.Common.Configs;
 using Terraria.ModLoader;
 
 namespace AutoChestOrganizerMod;
@@ -17,6 +18,7 @@ public class AutoChestOrganizer : Mod
 
     public override void Unload()
     {
+        AutoChestConfig.Instance = null!;
         Instance = null!;
     }
 }

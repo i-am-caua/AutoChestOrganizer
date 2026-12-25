@@ -23,7 +23,8 @@ public class OrganizeCommand : ModCommand
         if (system == null)
             return;
 
-        string sub = args.Length > 0 ? ChestNameParser.Normalize(args[0]) : "sala";
+        string[] safeArgs = args ?? Array.Empty<string>();
+        string sub = safeArgs.Length > 0 ? ChestNameParser.Normalize(safeArgs[0]) : "sala";
         switch (sub)
         {
             case "sala":
@@ -65,7 +66,7 @@ public class OrganizeCommand : ModCommand
             case "name":
             case "rename":
             case "renomear":
-                string flag = args.Length > 1 ? ChestNameParser.Normalize(args[1]) : "";
+                string flag = safeArgs.Length > 1 ? ChestNameParser.Normalize(safeArgs[1]) : "";
                 bool forceRename = flag is "forcar" or "force" or "all" or "todos";
                 system.RunNameNearbyAction(caller.Player, forceRename);
                 break;
@@ -76,7 +77,7 @@ public class OrganizeCommand : ModCommand
             case "painel":
             case "panel":
             case "extensao":
-                string modeArg = args.Length > 1 ? ChestNameParser.Normalize(args[1]) : "";
+                string modeArg = safeArgs.Length > 1 ? ChestNameParser.Normalize(safeArgs[1]) : "";
                 bool? explicitState = modeArg switch
                 {
                     "mostrar" or "show" or "on" or "ativar" => true,
@@ -102,7 +103,7 @@ public class OrganizeCommand : ModCommand
             case "procurar":
             case "achar":
             case "onde":
-                string query = args.Length > 1 ? string.Join(" ", args, 1, args.Length - 1).Trim() : "";
+                string query = safeArgs.Length > 1 ? string.Join(" ", safeArgs, 1, safeArgs.Length - 1).Trim() : "";
                 if (query.Length == 0)
                     caller.Reply(AutoChestSystem.Text("SearchUsage"), new Color(255, 210, 120));
                 else

@@ -44,7 +44,7 @@
       },
       "SortMode": {
         "Label": "Modo de ordenação",
-        "Tooltip": "Critério principal: Category, Rarity, Value, Name ou ItemID."
+        "Tooltip": "Critério principal: Categoria, Raridade, Valor, Nome ou ID do Item."
       },
       "SortDescending": {
         "Label": "Ordem decrescente",
@@ -84,7 +84,11 @@
       },
       "RoomActionDepositsBackpack": {
         "Label": "Botão Sala guarda a mochila",
-        "Tooltip": "Ao clicar em Sala (/org sala), também guarda todos os itens soltos da mochila (slots 10–49) nos baús próximos antes de ordenar e nomear."
+        "Tooltip": "Ao clicar em Sala (/org sala), também guarda todos os itens soltos da mochila (slots 10–49) nos baús próximos e moedas no porquinho antes de ordenar e nomear."
+      },
+      "DepositCoinsToPiggyBank": {
+        "Label": "Enviar moedas para o porquinho",
+        "Tooltip": "Durante a organização automática (Sala, Depositar, Depósito automático próximo e Quick Stack), envia moedas não favoritadas da mochila e dos slots de moedas para o Porquinho próximo (ou Cofre Voador/Chester), convertendo automaticamente 100 em 1."
       },
       "NearbyChestRadius": {
         "Label": "Raio de baús próximos (blocos)",
@@ -117,6 +121,23 @@
       "ShowChatFeedback": {
         "Label": "Avisos no chat",
         "Tooltip": "Mostra resumos das ações de organização, busca e depósito no chat."
+      }
+    },
+    "SortMode": {
+      "Category": {
+        "Label": "Categoria"
+      },
+      "Rarity": {
+        "Label": "Raridade"
+      },
+      "Value": {
+        "Label": "Valor"
+      },
+      "Name": {
+        "Label": "Nome"
+      },
+      "ItemID": {
+        "Label": "ID do Item"
       }
     }
   },
@@ -156,7 +177,6 @@
     }
   },
   "Messages": {
-    "Loaded": "[AutoChestOrganizer] v2.0.0 carregado! Use /org ajuda ou abra Ferramentas/Quick Stack no inventário.",
     "ContainerSorted": "[Org] Recipiente organizado.",
     "ContainerSortedNamed": "[Org] Recipiente organizado e nomeado como \"{0}\".",
     "ContainerNamed": "[Org] Baú nomeado como \"{0}\".",
@@ -165,17 +185,17 @@
     "NoOpenContainer": "[Org] Nenhum baú ou banco aberto no momento.",
     "MouseBusy": "[Org] Solte o item que está no cursor antes de organizar.",
     "DepositDone": "[Org] Depósito inteligente: {0} item(ns) enviado(s) para {1} baú(s).",
+    "DepositDoneWithCoins": "[Org] Depósito inteligente: {0} item(ns) para {1} baú(s) e {2} moeda(s) para o porquinho.",
+    "PiggyBankDepositDone": "[Org] {0} moeda(s) guardada(s) no porquinho.",
     "DepositNone": "[Org] Nenhum item da mochila encontrou baú compatível próximo.",
     "ChestsFull": "[Org] Os baús próximos estão cheios (itens excedentes ficaram protegidos na mochila).",
+    "PiggyBankFull": "[Org] O porquinho está cheio (moedas excedentes ficaram protegidas no inventário).",
     "RoomSummary": "[Org] Sala reorganizada: {0}.",
     "PartDeposited": "{0} item(ns) guardado(s)",
+    "PartCoinsPiggyBank": "{0} moeda(s) no porquinho",
     "PartSorted": "{0} baú(s) atualizado(s)",
     "PartConsolidated": "{0} pilha(s) mesclada(s)",
     "PartNamed": "{0} nomeado(s)",
-    "RoomSorted": "[Org] Sala organizada: {0} baú(s) ordenado(s).",
-    "RoomSortedNamed": "[Org] Sala organizada: {0} baú(s) ordenado(s) e {1} nomeado(s).",
-    "RoomSortedConsolidated": "[Org] Sala organizada: {0} baú(s) ordenado(s) e {1} pilha(s) consolidada(s).",
-    "RoomSortedConsolidatedNamed": "[Org] Sala organizada: {0} baú(s) ordenado(s), {1} pilha(s) consolidada(s) e {2} nomeado(s).",
     "ChestsNamed": "[Org] {0} baú(s) nomeado(s) automaticamente.",
     "ChestsNamedNone": "[Org] Nenhum baú próximo precisou ser renomeado.",
     "RoomNone": "[Org] Nenhum baú próximo precisou de mudanças.",

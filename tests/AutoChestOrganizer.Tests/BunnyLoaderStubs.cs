@@ -172,7 +172,7 @@ namespace Terraria.ID
     {
         public static class Sets
         {
-            public static bool[] Ore { get; set; } = Array.Empty<bool>();
+            public static BunnyLoader.Interop.GameArray<bool> Ore { get; set; } = default;
             public static bool[] CountsAsHoneyForCrafting { get; set; } = Array.Empty<bool>();
             public static bool[] CountsAsLavaForCrafting { get; set; } = Array.Empty<bool>();
         }
@@ -455,7 +455,7 @@ namespace Terraria
         public InventoryStorage bank2 => default;
         public InventoryStorage bank3 => default;
         public InventoryStorage bank4 => default;
-        public bool[] adjTile => Array.Empty<bool>();
+        public GameArray<bool> adjTile => default;
         public bool adjWaterSource { get => false; set { } }
         public bool adjHoney { get => false; set { } }
         public bool adjLava { get => false; set { } }
@@ -501,9 +501,20 @@ namespace Terraria
 #pragma warning restore CS0067
     }
 
+    public readonly struct Projectile
+    {
+        public readonly IntPtr Pointer;
+        public bool IsNull => Pointer == IntPtr.Zero;
+        public bool active => false;
+        public int type => 0;
+        public int owner => -1;
+        public Vector2 Center => default;
+    }
+
     public static class Main
     {
         public const int maxChests = 8000;
+        public const int maxProjectiles = 1000;
         public static int maxTilesX = 4200;
         public static int maxTilesY = 1200;
         public static int myPlayer = 0;
@@ -523,6 +534,7 @@ namespace Terraria
         public static Tilemap tile => default;
         public static Player LocalPlayer => default;
         public static GameArray<Chest> chest => default;
+        public static GameArray<Projectile> projectile => default;
         public static GameArray<bool> tileSolid => default;
         public static GameArray<bool> tileSolidTop => default;
         public static GameArray<bool> tileFrameImportant => default;
@@ -595,6 +607,7 @@ namespace Terraria.ModLoader
         public Mod Mod { get; internal set; } = null!;
         public virtual void Load() { }
         public virtual void PostSetupContent() { }
+        public virtual void OnLocalizationsLoaded() { }
         public virtual void Unload() { }
         public virtual void ClearWorld() { }
         public virtual void SaveWorldData(TagCompound tag) { }
@@ -610,6 +623,7 @@ namespace Terraria.ModLoader
         public Mod Mod { get; internal set; } = null!;
         public Player Player { get; internal set; } = default;
         public virtual void OnEnterWorld() { }
+        public virtual void UpdateAutopause() { }
         public virtual void PostUpdate() { }
         public virtual IEnumerable<Item> AddMaterialsForCrafting(out ItemConsumedCallback itemConsumedCallback)
         {
@@ -659,6 +673,7 @@ namespace Terraria.ModLoader
     public static class ItemLoader
     {
         public static bool CanStack(Item destination, Item source) => true;
+        public static void OnStack(Item destination, Item source, int numToTransfer) { }
     }
 }
 
