@@ -859,7 +859,21 @@ public static class ChestNameParser
         if (string.IsNullOrWhiteSpace(text))
             return "";
 
-        string decomposed = text.Trim().Normalize(NormalizationForm.FormD);
+        string trimmed = text.Trim();
+        bool hasNonAscii = false;
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            if (trimmed[i] >= 128)
+            {
+                hasNonAscii = true;
+                break;
+            }
+        }
+
+        if (!hasNonAscii)
+            return trimmed.ToLowerInvariant();
+
+        string decomposed = trimmed.Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(decomposed.Length);
         foreach (char c in decomposed)
         {
@@ -873,6 +887,9 @@ public static class ChestNameParser
 
     public static bool IsIgnored(string? chestName)
     {
+        if (string.IsNullOrEmpty(chestName) || (chestName.IndexOf('#') < 0 && chestName.IndexOf('!') < 0))
+            return false;
+
         string normalized = Normalize(chestName);
         if (normalized.Length == 0)
             return false;

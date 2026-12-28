@@ -1,7 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AutoChestOrganizerMod.Common.Configs;
 using AutoChestOrganizerMod.Common.Core;
+using AutoChestOrganizerMod.Common.Systems;
+using BunnyLoader.Interop;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
 
 namespace AutoChestOrganizer.Tests;
 
@@ -43,6 +49,10 @@ internal static class Program
         Test("PiggyBankCoinPlanner respects favorited coins, existing positions, and clears merged slots", TestPiggyBankCoinFavoritesAndSlotReuse);
         Test("PiggyBankCoinPlanner handles full/nearly-full Piggy Bank with exact partial fit & carry-up", TestPiggyBankCoinFullAndPartialFit);
         Test("PiggyBankCoinPlanner handles Platinum overflow stacks and no-op idempotence", TestPiggyBankCoinPlatinumOverflowAndNoOp);
+        Test("OnPlayerAdjTiles avoids 60Hz vanilla FindRecipes loop and filters base clutter tiles", TestAdjTilesNoVanilla60HzFindRecipesLoopAndClutterFilter);
+        Test("Extended crafting skips closed inventory, filters distant chests first, and releases pins", TestExtendedCraftingSkipsClosedInventoryAndDistantChests);
+        Test("DepositCoinsToPiggyBank and SmartDepositNearby short-circuit empty backpacks with zero world scans", TestDepositShortCircuitsEmptyBackpackWithoutScanning);
+        Test("FindNearbyChests filters distance before IsLocked/UsingChest and IsIgnored fast-path matches accents", TestFindNearbyChestsDistanceFirstAndIsIgnoredFastPath);
 
         Console.WriteLine($"Tests completed: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
@@ -1174,5 +1184,343 @@ internal static class Program
         Assert(!noOp.Changed, "Favorited coins only -> Changed=false");
         Assert(!noOp.BlockedByFullPiggyBank, "Not blocked when no eligible coins exist");
     }
+
+    static void ResetRuntimeTestState()
+    {
+        Chest.ResetStubs();
+        Player.ResetStubs();
+        Tilemap.Backing = null;
+        Tilemap.ReadCount = 0;
+        Terraria.Main.gameMenu = false;
+        Terraria.Main.dedServ = false;
+        Terraria.Main.netMode = NetmodeID.SinglePlayer;
+        Terraria.Main.myPlayer = 0;
+        Terraria.Main.playerInventory = false;
+        Terraria.Main.maxTilesX = 4200;
+        Terraria.Main.maxTilesY = 1200;
+        Terraria.Main.mouseItem = default;
+        Terraria.Main.chest = default;
+        Terraria.Main.projectile = default;
+        Terraria.Main.tileSolid = default;
+        Terraria.Main.tileFrameImportant = default;
+        AutoChestConfig.Instance = new AutoChestConfig();
+        ChestOrganizerService.ClearCaches();
+    }
+
+    static void TestAdjTilesNoVanilla60HzFindRecipesLoopAndClutterFilter()
+    {
+        ResetRuntimeTestState();
+        try
+        {
+            var frameImp = new bool[700];
+            frameImp[4] = true;   // Torch (clutter)
+            frameImp[17] = true;  // Furnace (station)
+            frameImp[18] = true;  // WorkBench (station)
+            frameImp[19] = true;  // Platform (clutter)
+            frameImp[21] = true;  // Chest (clutter)
+            frameImp[77] = true;  // Hellforge (station -> also implies Furnace 17)
+            Terraria.Main.tileFrameImportant = new GameArray<bool>(frameImp);
+
+            var solid = new bool[700];
+            solid[0] = true; // Dirt block
+            Terraria.Main.tileSolid = new GameArray<bool>(solid);
+
+            Tilemap.Backing = new Dictionary<(int X, int Y), Tile>
+            {
+                [(100, 100)] = new Tile(true, 18),  // Vanilla WorkBench within 4 tiles
+                [(110, 100)] = new Tile(true, 17),  // Extended Furnace 10 tiles away
+                [(111, 100)] = new Tile(true, 21),  // Chest clutter 11 tiles away
+                [(112, 100)] = new Tile(true, 4),   // Torch clutter 12 tiles away
+                [(113, 100)] = new Tile(true, 19),  // Platform clutter 13 tiles away
+                [(109, 100)] = new Tile(true, 0),   // Dirt solid block 9 tiles away
+            };
+
+            var adjBacking = new bool[700];
+            var oldAdjBacking = new bool[700];
+            var playerData = new PlayerStubData
+            {
+                WhoAmI = 0,
+                Active = true,
+                Center = new Vector2(100 * 16f + 8f, 100 * 16f + 8f),
+                Position = new Vector2(100 * 16f, 100 * 16f),
+                AdjTile = new GameArray<bool>(adjBacking)
+            };
+            Player player = Player.CreateStub(playerData);
+
+            int vanillaFindRecipesCalls = 0;
+            void VanillaAdjTiles(Player p)
+            {
+                // Faithful simulation of Terraria's Player.AdjTiles():
+                for (int i = 0; i < adjBacking.Length; i++)
+                {
+                    oldAdjBacking[i] = adjBacking[i];
+                    adjBacking[i] = false;
+                }
+                // Only vanilla WorkBench (18) is within 4 tiles:
+                adjBacking[18] = true;
+
+                bool changed = false;
+                for (int i = 0; i < adjBacking.Length; i++)
+                {
+                    if (oldAdjBacking[i] != adjBacking[i])
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed)
+                    vanillaFindRecipesCalls++;
+            }
+
+            var system = new AutoChestSystem();
+            AutoChestConfig.Instance.ExtendCraftingStationRange = true;
+            AutoChestConfig.Instance.CraftingStationRadius = 20;
+            Terraria.Main.playerInventory = true;
+
+            // Tick 1: inventory opens -> vanilla sees WorkBench appear (1 call), mod adds Furnace (17) and sets pending refresh.
+            system.InvokeOnPlayerAdjTiles(VanillaAdjTiles, player);
+            AssertEqual(1, vanillaFindRecipesCalls, "Vanilla FindRecipes fires once on initial WorkBench detection");
+            Assert(adjBacking[18], "Vanilla WorkBench must stay active");
+            Assert(adjBacking[17], "Extended Furnace must be active");
+            Assert(!adjBacking[21], "Chest tile must be filtered out as clutter");
+            Assert(!adjBacking[4], "Torch tile must be filtered out as clutter");
+            Assert(!adjBacking[19], "Platform tile must be filtered out as clutter");
+            Assert(!adjBacking[0], "Solid dirt block must be filtered out");
+            Assert(system.ConsumePendingRecipeRefresh(), "First tick should request one recipe refresh");
+
+            int readsAfterFirstScan = Tilemap.ReadCount;
+            Assert(readsAfterFirstScan > 0, "Initial station scan should read tiles");
+
+            // Ticks 2..10 standing still: MUST trigger ZERO vanilla FindRecipes, ZERO mod refreshes, ZERO tile scans!
+            for (int tick = 2; tick <= 10; tick++)
+            {
+                system.InvokeOnPlayerAdjTiles(VanillaAdjTiles, player);
+                Assert(adjBacking[17], $"Extended Furnace must remain active on tick {tick}");
+                Assert(adjBacking[18], $"Vanilla WorkBench must remain active on tick {tick}");
+                Assert(!system.ConsumePendingRecipeRefresh(), $"No redundant mod recipe refresh on idle tick {tick}");
+            }
+
+            AssertEqual(1, vanillaFindRecipesCalls, "Vanilla FindRecipes MUST NOT fire on ticks 2..10 (60Hz loop fixed)");
+            AssertEqual(readsAfterFirstScan, Tilemap.ReadCount, "Tile scan MUST stay throttled on idle ticks 2..10");
+
+            // Closing inventory must revert extended Furnace cleanly without triggering vanilla oldAdjTile mismatch!
+            Terraria.Main.playerInventory = false;
+            system.InvokeOnPlayerAdjTiles(VanillaAdjTiles, player);
+            Assert(!adjBacking[17], "Extended Furnace must be reverted when inventory closes");
+            Assert(adjBacking[18], "Vanilla WorkBench remains set by vanilla");
+            AssertEqual(1, vanillaFindRecipesCalls, "Closing inventory must not trigger phantom vanilla FindRecipes");
+        }
+        finally
+        {
+            ResetRuntimeTestState();
+        }
+    }
+
+    static void TestExtendedCraftingSkipsClosedInventoryAndDistantChests()
+    {
+        ResetRuntimeTestState();
+        try
+        {
+            var chests = new Chest[600];
+            // 500 distant world chests (far outside CraftingChestRadius = 60).
+            for (int i = 0; i < 500; i++)
+            {
+                var distantItems = new ChestItem[40];
+                distantItems[0] = new ChestItem { type = 9, stack = 50, maxStack = 9999 };
+                chests[i] = Chest.CreateStub(new ChestStubData
+                {
+                    Index = i,
+                    X = 2000 + i * 2,
+                    Y = 800,
+                    Name = "Distant",
+                    Item = new GameArray<ChestItem>(distantItems)
+                });
+            }
+
+            // 1 chest in the extended band: 45 tiles away (720px > 600px vanilla, <= 960px extended radius 60).
+            var bandItems = new ChestItem[40];
+            bandItems[0] = new ChestItem { type = 9, stack = 25, maxStack = 9999 };
+            chests[500] = Chest.CreateStub(new ChestStubData
+            {
+                Index = 500,
+                X = 145,
+                Y = 100,
+                Name = "Madeira",
+                Item = new GameArray<ChestItem>(bandItems),
+                GetItemHandler = slot => slot == 0 ? new Item(9, 25) : default
+            });
+
+            Terraria.Main.chest = new GameArray<Chest>(chests);
+
+            Player player = Player.CreateStub(new PlayerStubData
+            {
+                WhoAmI = 0,
+                Active = true,
+                Position = new Vector2(100 * 16f, 100 * 16f),
+                Center = new Vector2(100 * 16f + 8f, 100 * 16f + 8f)
+            });
+
+            var cfg = AutoChestConfig.Instance;
+            cfg.ExtendCraftingChestRange = true;
+            cfg.CraftingChestRadius = 60;
+
+            // 1. Inventory CLOSED: must return empty with ZERO chest checks and ZERO pins!
+            Terraria.Main.playerInventory = false;
+            var closedMaterials = ChestOrganizerService.CollectExtendedCraftingMaterials(player, cfg, out _).ToList();
+            AssertEqual(0, closedMaterials.Count, "Closed inventory must collect 0 extended materials");
+            AssertEqual(0, ChestOrganizerService.ActiveExtendedCraftPinCount, "Closed inventory must hold 0 pins");
+            AssertEqual(0, Chest.IsLockedCalls, "Closed inventory must call IsLocked 0 times");
+            AssertEqual(0, Chest.UsingChestCalls, "Closed inventory must call UsingChest 0 times");
+
+            // 2. Inventory OPEN: must skip all 500 distant chests before calling IsLocked, and skip UsingChest in singleplayer!
+            Terraria.Main.playerInventory = true;
+            var openMaterials = ChestOrganizerService.CollectExtendedCraftingMaterials(player, cfg, out _).ToList();
+            AssertEqual(1, openMaterials.Count, "Should collect 1 item from extended-band chest");
+            AssertEqual(1, ChestOrganizerService.ActiveExtendedCraftPinCount, "Should pin collected item");
+            AssertEqual(1, Chest.IsLockedCalls, "Only the 1 nearby chest should reach IsLocked (500 distant skipped)");
+            AssertEqual(0, Chest.UsingChestCalls, "Singleplayer must skip UsingChest native loop");
+
+            // 3. Subsequent signature poll reuses cached candidate chest list (0 additional IsLocked scans).
+            int sig = ChestOrganizerService.ComputeExtendedCraftingChestSignature(player, cfg);
+            Assert(sig != 0, "Signature should be non-zero with extended-band item");
+            AssertEqual(1, Chest.IsLockedCalls, "Signature poll must reuse cached extended chest candidates");
+
+            // 4. Releasing resources frees all pins immediately.
+            ChestOrganizerService.ReleaseExtendedCraftResources();
+            AssertEqual(0, ChestOrganizerService.ActiveExtendedCraftPinCount, "ReleaseExtendedCraftResources must free all pins");
+        }
+        finally
+        {
+            ResetRuntimeTestState();
+        }
+    }
+
+    static void TestDepositShortCircuitsEmptyBackpackWithoutScanning()
+    {
+        ResetRuntimeTestState();
+        try
+        {
+            // Place a Piggy Bank tile nearby and 200 nearby chests.
+            Tilemap.Backing = new Dictionary<(int X, int Y), Tile>
+            {
+                [(102, 100)] = new Tile(true, 29)
+            };
+
+            var chests = new Chest[200];
+            for (int i = 0; i < 200; i++)
+            {
+                chests[i] = Chest.CreateStub(new ChestStubData
+                {
+                    Index = i,
+                    X = 100 + (i % 20),
+                    Y = 100 + (i / 20),
+                    Name = "Blocos",
+                    Item = new GameArray<ChestItem>(new ChestItem[40])
+                });
+            }
+            Terraria.Main.chest = new GameArray<Chest>(chests);
+
+            // Empty backpack (slots 10..49) + favorited-only coin slot (50).
+            var invItems = new Item[58];
+            Item favCoin = new Item(73, 50);
+            favCoin.favorited = true;
+            invItems[50] = favCoin;
+
+            var bankItems = new Item[40];
+            var bank = InventoryStorage.CreateStub(new InventoryStorageStubData { Item = new GameArray<Item>(bankItems), MaxItems = 40 });
+            Player player = Player.CreateStub(new PlayerStubData
+            {
+                WhoAmI = 0,
+                Active = true,
+                Position = new Vector2(100 * 16f, 100 * 16f),
+                Center = new Vector2(100 * 16f + 8f, 100 * 16f + 8f),
+                Inventory = new GameArray<Item>(invItems),
+                Bank = bank
+            });
+
+            var cfg = AutoChestConfig.Instance;
+            cfg.DepositCoinsToPiggyBank = true;
+            cfg.NearbyChestRadius = 40;
+
+            bool coinMoved = ChestOrganizerService.DepositCoinsToPiggyBank(player, cfg, out int coins, out _);
+            Assert(!coinMoved && coins == 0, "Favorited-only coins should not deposit");
+            AssertEqual(0, Tilemap.ReadCount, "DepositCoinsToPiggyBank must not scan tiles when no eligible coins exist");
+
+            bool deposited = ChestOrganizerService.SmartDepositNearby(player, cfg, out int moved, out _, out _, out _, out _);
+            Assert(!deposited && moved == 0, "Empty backpack should deposit nothing");
+            AssertEqual(0, Tilemap.ReadCount, "SmartDepositNearby must not scan Piggy Bank tiles when no coins exist");
+            AssertEqual(0, Chest.IsLockedCalls, "SmartDepositNearby must not scan chests when backpack has 0 depositable items");
+        }
+        finally
+        {
+            ResetRuntimeTestState();
+        }
+    }
+
+    static void TestFindNearbyChestsDistanceFirstAndIsIgnoredFastPath()
+    {
+        ResetRuntimeTestState();
+        try
+        {
+            var chests = new Chest[505];
+            for (int i = 0; i < 500; i++)
+            {
+                chests[i] = Chest.CreateStub(new ChestStubData
+                {
+                    Index = i,
+                    X = 2500 + i,
+                    Y = 900,
+                    Name = "FarAway",
+                    Item = new GameArray<ChestItem>(new ChestItem[40])
+                });
+            }
+
+            chests[500] = Chest.CreateStub(new ChestStubData
+            {
+                Index = 500,
+                X = 105,
+                Y = 100,
+                Name = "Poções",
+                Item = new GameArray<ChestItem>(new ChestItem[40])
+            });
+            chests[501] = Chest.CreateStub(new ChestStubData
+            {
+                Index = 501,
+                X = 106,
+                Y = 100,
+                Name = "Minérios #ignorar",
+                Item = new GameArray<ChestItem>(new ChestItem[40])
+            });
+
+            Terraria.Main.chest = new GameArray<Chest>(chests);
+
+            Player player = Player.CreateStub(new PlayerStubData
+            {
+                WhoAmI = 0,
+                Active = true,
+                Position = new Vector2(100 * 16f, 100 * 16f),
+                Center = new Vector2(100 * 16f + 8f, 100 * 16f + 8f)
+            });
+
+            List<int> nearby = ChestOrganizerService.FindNearbyChests(player, radiusTiles: 40);
+            AssertEqual(1, nearby.Count, "Should find 1 nearby non-ignored chest");
+            AssertEqual(500, nearby[0], "Found chest should be index 500");
+            AssertEqual(2, Chest.IsLockedCalls, "Only the 2 nearby chests should reach IsLocked (500 distant skipped)");
+            AssertEqual(0, Chest.UsingChestCalls, "Singleplayer FindNearbyChests must skip UsingChest");
+
+            // Verify IsIgnored & Normalize fast-paths preserve exact behavior.
+            Assert(!ChestNameParser.IsIgnored(""), "Empty not ignored");
+            Assert(!ChestNameParser.IsIgnored("Poções"), "Accented normal name not ignored");
+            Assert(ChestNameParser.IsIgnored("Minérios #ignorar"), "#ignorar detected");
+            Assert(ChestNameParser.IsIgnored("Armas !TRANCAR"), "!TRANCAR detected");
+            AssertEqual("weapons", ChestNameParser.Normalize("  Weapons  "), "ASCII Normalize fast-path");
+            AssertEqual("pocoes", ChestNameParser.Normalize("  Poções  "), "Non-ASCII Normalize strips accents");
+        }
+        finally
+        {
+            ResetRuntimeTestState();
+        }
+    }
 }
+
 

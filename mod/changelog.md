@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.5 — 2026-12-28
+
+- **Otimização massiva de FPS perto da base / sala de baús (Terraria Mobile / IL2CPP):**
+  - **Eliminado loop de `Recipe.FindRecipes()` a 60 Hz em `OnPlayerAdjTiles`:** o mod agora reverte apenas as estações e líquidos injetados pela extensão antes de chamar `orig(player)` e os reaplica logo após, impedindo que o `Player.AdjTiles()` vanilla detecte diferença falsa em `oldAdjTile` em todo tick e dispare `Recipe.FindRecipes()` + `AddMaterialsForCrafting` 60 vezes por segundo.
+  - **Varredura de bancadas filtrada e com cache gerenciado (`ScanNearbyStations`):** ignora blocos sólidos e itens comuns de base (baús, tochas, plataformas, portas, banners, quadros, placas, estátuas, manequins), reduz o ritmo de varredura (`250 ms` com deslocamento ≥ 2 blocos / `1500 ms` parado), pula leitura de líquidos em blocos sólidos ou após detectar água/mel/lava e calcula assinatura em memória gerenciada sem varrer todo o array `player.adjTile` a 60 Hz.
+  - **Craft estendido leve e sem retenção de GCHandles:** `CollectExtendedCraftingMaterials` e `ComputeExtendedCraftingChestSignature` agora ignoram chamadas quando `!Main.playerInventory`, liberam todos os `GameHandle` (`extendedCraftPins`) imediatamente ao fechar o inventário, usam cache de baús candidatos próximos (`2 s`) com poll reduzido para `750 ms` e validam bounding-box de distância **antes** de `IsLocked`, `UsingChest` e leitura de `chest.name`.
+  - **Filtragem por distância primeiro e atalhos zero-alocação:** `FindNearbyChests` e o cache de craft checam distância antes de `IsLocked`/`UsingChest`/`IsIgnored` (e pulam `Chest.UsingChest` no singleplayer); `ChestNameParser.IsIgnored` faz fast-path zero-alocação quando não há `#` nem `!`, e `ChestNameParser.Normalize` faz fast-path ASCII sem `FormD/FormC`.
+  - **Short-circuit em depósitos automáticos e UI:** `DepositCoinsToPiggyBank` e `SmartDepositNearby` checam a mochila antes de varrer projéteis, tiles de Porquinho ou montar snapshots dos baús da sala; `AutoSortInventoryOnPickup` reduz polling de 60x/s para 6x/s e `CountActiveModdedBuilderToggles` armazena resultado em cache por `250 ms`.
+
 ## 2.0.4 — 2026-12-25
 
 - **Envio automático de moedas para o Porquinho (`DepositCoinsToPiggyBank`, ativado por padrão):**

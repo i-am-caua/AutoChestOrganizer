@@ -408,21 +408,66 @@ namespace Terraria
         }
     }
 
+    public sealed class ChestStubData
+    {
+        public GameArray<ChestItem> Item;
+        public int X;
+        public int Y;
+        public int Index;
+        public int MaxItems = 40;
+        public string Name = "";
+        public Func<int, Item>? GetItemHandler;
+    }
+
     public readonly struct Chest
     {
         public const int MaxNameLength = 29;
         public readonly IntPtr Pointer;
+        static readonly Dictionary<IntPtr, ChestStubData> Store = new();
+        static int nextPtr = 1;
+
+        public static int IsLockedCalls;
+        public static int UsingChestCalls;
+
+        public Chest(IntPtr pointer) => Pointer = pointer;
+        public static Chest CreateStub(ChestStubData data)
+        {
+            var ptr = new IntPtr(nextPtr++);
+            Store[ptr] = data;
+            return new Chest(ptr);
+        }
+
+        public static void ResetStubs()
+        {
+            Store.Clear();
+            IsLockedCalls = 0;
+            UsingChestCalls = 0;
+        }
+
+        ChestStubData? Data => Store.TryGetValue(Pointer, out var d) ? d : null;
         public bool IsNull => Pointer == IntPtr.Zero;
-        public GameArray<ChestItem> item => default;
-        public int x => 0;
-        public int y => 0;
-        public int index => 0;
-        public int maxItems => 40;
-        public string name { get => ""; set { } }
-        public Item GetItem(int slot) => default;
+        public GameArray<ChestItem> item => Data?.Item ?? default;
+        public int x => Data?.X ?? 0;
+        public int y => Data?.Y ?? 0;
+        public int index => Data?.Index ?? 0;
+        public int maxItems => Data?.MaxItems ?? 40;
+        public string name
+        {
+            get => Data?.Name ?? "";
+            set { if (Data != null) Data.Name = value; }
+        }
+        public Item GetItem(int slot) => Data?.GetItemHandler?.Invoke(slot) ?? default;
         public void SetItem(int slot, Item value) { }
-        public static bool IsLocked(int x, int y) => false;
-        public static int UsingChest(int i) => -1;
+        public static bool IsLocked(int x, int y)
+        {
+            IsLockedCalls++;
+            return false;
+        }
+        public static int UsingChest(int i)
+        {
+            UsingChestCalls++;
+            return -1;
+        }
         public static void VisualizeChestTransfer(Vector2 position, Vector2 chestPosition, int itemType, ItemTransferVisualizationSettings settings) { }
 
         public struct ItemTransferVisualizationSettings
@@ -431,50 +476,146 @@ namespace Terraria
         }
     }
 
+    public sealed class InventoryStorageStubData
+    {
+        public GameArray<Item> Item;
+        public int MaxItems = 40;
+    }
+
     public readonly struct InventoryStorage
     {
         public readonly IntPtr Pointer;
+        static readonly Dictionary<IntPtr, InventoryStorageStubData> Store = new();
+        static int nextPtr = 1;
+
+        public InventoryStorage(IntPtr pointer) => Pointer = pointer;
+        public static InventoryStorage CreateStub(InventoryStorageStubData data)
+        {
+            var ptr = new IntPtr(nextPtr++);
+            Store[ptr] = data;
+            return new InventoryStorage(ptr);
+        }
+
+        InventoryStorageStubData? Data => Store.TryGetValue(Pointer, out var d) ? d : null;
         public bool IsNull => Pointer == IntPtr.Zero;
-        public GameArray<Item> item => default;
-        public int maxItems => 40;
+        public GameArray<Item> item => Data?.Item ?? default;
+        public int maxItems => Data?.MaxItems ?? 40;
+    }
+
+    public sealed class PlayerStubData
+    {
+        public int WhoAmI;
+        public bool Active = true;
+        public bool Dead;
+        public int Chest = -1;
+        public bool MouseInterface;
+        public Vector2 Position;
+        public Vector2 Center;
+        public GameArray<Item> Inventory;
+        public InventoryStorage Bank;
+        public InventoryStorage Bank2;
+        public InventoryStorage Bank3;
+        public InventoryStorage Bank4;
+        public GameArray<bool> AdjTile;
+        public bool AdjWaterSource;
+        public bool AdjHoney;
+        public bool AdjLava;
+        public bool AlchemyTable;
     }
 
     public readonly struct Player
     {
         public readonly IntPtr Pointer;
+        static readonly Dictionary<IntPtr, PlayerStubData> Store = new();
+        static int nextPtr = 1;
+
+        public Player(IntPtr pointer) => Pointer = pointer;
+        public static Player CreateStub(PlayerStubData data)
+        {
+            var ptr = new IntPtr(nextPtr++);
+            Store[ptr] = data;
+            return new Player(ptr);
+        }
+
+        public static void ResetStubs() => Store.Clear();
+
+        PlayerStubData? Data => Store.TryGetValue(Pointer, out var d) ? d : null;
         public bool IsNull => Pointer == IntPtr.Zero;
-        public int whoAmI => 0;
-        public bool active => true;
-        public bool dead => false;
-        public int chest => -1;
-        public bool mouseInterface { get => false; set { } }
-        public Vector2 position => default;
-        public Vector2 Center => default;
-        public GameArray<Item> inventory => default;
-        public InventoryStorage bank => default;
-        public InventoryStorage bank2 => default;
-        public InventoryStorage bank3 => default;
-        public InventoryStorage bank4 => default;
-        public GameArray<bool> adjTile => default;
-        public bool adjWaterSource { get => false; set { } }
-        public bool adjHoney { get => false; set { } }
-        public bool adjLava { get => false; set { } }
-        public bool alchemyTable { get => false; set { } }
+        public int whoAmI => Data?.WhoAmI ?? 0;
+        public bool active => Data?.Active ?? true;
+        public bool dead => Data?.Dead ?? false;
+        public int chest => Data?.Chest ?? -1;
+        public bool mouseInterface
+        {
+            get => Data?.MouseInterface ?? false;
+            set { if (Data != null) Data.MouseInterface = value; }
+        }
+        public Vector2 position => Data?.Position ?? default;
+        public Vector2 Center => Data?.Center ?? default;
+        public GameArray<Item> inventory => Data?.Inventory ?? default;
+        public InventoryStorage bank => Data?.Bank ?? default;
+        public InventoryStorage bank2 => Data?.Bank2 ?? default;
+        public InventoryStorage bank3 => Data?.Bank3 ?? default;
+        public InventoryStorage bank4 => Data?.Bank4 ?? default;
+        public GameArray<bool> adjTile => Data?.AdjTile ?? default;
+        public bool adjWaterSource
+        {
+            get => Data?.AdjWaterSource ?? false;
+            set { if (Data != null) Data.AdjWaterSource = value; }
+        }
+        public bool adjHoney
+        {
+            get => Data?.AdjHoney ?? false;
+            set { if (Data != null) Data.AdjHoney = value; }
+        }
+        public bool adjLava
+        {
+            get => Data?.AdjLava ?? false;
+            set { if (Data != null) Data.AdjLava = value; }
+        }
+        public bool alchemyTable
+        {
+            get => Data?.AlchemyTable ?? false;
+            set { if (Data != null) Data.AlchemyTable = value; }
+        }
     }
 
     public readonly struct Tile
     {
-        public bool HasTile => false;
-        public ushort TileType => 0;
-        public byte LiquidAmount => 0;
-        public bool lava() => false;
-        public bool honey() => false;
-        public bool shimmer() => false;
+        public readonly bool HasTileValue;
+        public readonly ushort TileTypeValue;
+        public readonly byte LiquidAmountValue;
+        public readonly byte LiquidTypeValue;
+
+        public Tile(bool hasTile, ushort tileType, byte liquidAmount = 0, byte liquidType = 0)
+        {
+            HasTileValue = hasTile;
+            TileTypeValue = tileType;
+            LiquidAmountValue = liquidAmount;
+            LiquidTypeValue = liquidType;
+        }
+
+        public bool HasTile => HasTileValue;
+        public ushort TileType => TileTypeValue;
+        public byte LiquidAmount => LiquidAmountValue;
+        public bool lava() => LiquidTypeValue == 1;
+        public bool honey() => LiquidTypeValue == 2;
+        public bool shimmer() => LiquidTypeValue == 3;
     }
 
     public readonly struct Tilemap
     {
-        public Tile this[int x, int y] => default;
+        public static Dictionary<(int X, int Y), Tile>? Backing;
+        public static int ReadCount;
+
+        public Tile this[int x, int y]
+        {
+            get
+            {
+                ReadCount++;
+                return Backing != null && Backing.TryGetValue((x, y), out Tile t) ? t : default;
+            }
+        }
     }
 
     public static class Dust
@@ -532,12 +673,12 @@ namespace Terraria
         public static Item mouseItem = default;
         public static SpriteBatch spriteBatch = default;
         public static Tilemap tile => default;
-        public static Player LocalPlayer => default;
-        public static GameArray<Chest> chest => default;
-        public static GameArray<Projectile> projectile => default;
-        public static GameArray<bool> tileSolid => default;
-        public static GameArray<bool> tileSolidTop => default;
-        public static GameArray<bool> tileFrameImportant => default;
+        public static Player LocalPlayer { get; set; }
+        public static GameArray<Chest> chest { get; set; }
+        public static GameArray<Projectile> projectile { get; set; }
+        public static GameArray<bool> tileSolid { get; set; }
+        public static GameArray<bool> tileSolidTop { get; set; }
+        public static GameArray<bool> tileFrameImportant { get; set; }
         public static void NewText(string newText, byte R = 255, byte G = 255, byte B = 255) { }
     }
 

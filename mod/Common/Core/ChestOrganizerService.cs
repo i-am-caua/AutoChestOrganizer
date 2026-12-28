@@ -34,15 +34,24 @@ public static class ChestOrganizerService
     const int MaxExtendedCraftingChests = 150;
     const int MaxExtendedCraftingSlots = 4000;
     const int MaxVisualTransfersPerRoom = 12;
+    const long ExtendedCraftChestCacheMs = 2000;
 
     public static readonly AutoChestRegistry Registry = new();
     static readonly Dictionary<int, string> creativeGroupCache = new();
     static readonly Dictionary<int, ItemFacts> sampleFactsCache = new();
     static readonly List<GameHandle> extendedCraftPins = new();
+    static readonly List<int> cachedExtCraftChestIndices = new();
+    static int cachedExtCraftTileX = int.MinValue;
+    static int cachedExtCraftTileY = int.MinValue;
+    static int cachedExtCraftRadius = -1;
+    static int cachedExtCraftMutationGen = -1;
+    static bool hasExtCraftChestCacheMs;
+    static long lastExtCraftChestCacheMs;
     static string cachedSampleCulture = "";
     static int mutationGeneration;
 
     public static int MutationGeneration => mutationGeneration;
+    internal static int ActiveExtendedCraftPinCount => extendedCraftPins.Count;
 
     public static void NotifyCraftingInventoryChanged()
     {
@@ -59,12 +68,29 @@ public static class ChestOrganizerService
         extendedCraftPins.Clear();
     }
 
+    static void InvalidateExtendedCraftChestCache()
+    {
+        cachedExtCraftChestIndices.Clear();
+        cachedExtCraftTileX = int.MinValue;
+        cachedExtCraftTileY = int.MinValue;
+        cachedExtCraftRadius = -1;
+        cachedExtCraftMutationGen = -1;
+        hasExtCraftChestCacheMs = false;
+        lastExtCraftChestCacheMs = 0;
+    }
+
+    public static void ReleaseExtendedCraftResources()
+    {
+        ReleaseExtendedCraftPins();
+        InvalidateExtendedCraftChestCache();
+    }
+
     public static void ClearCaches()
     {
         creativeGroupCache.Clear();
         sampleFactsCache.Clear();
         cachedSampleCulture = "";
-        ReleaseExtendedCraftPins();
+        ReleaseExtendedCraftResources();
     }
 
     public static bool IsMultiplayerClient => Main.netMode == NetmodeID.MultiplayerClient;
@@ -85,22 +111,31 @@ public static class ChestOrganizerService
 
     public static bool IsValidWorldChest(int chestIndex, Player player, bool allowIgnored = false)
     {
-        if (player.IsNull || Main.chest.IsNull || chestIndex < 0 || chestIndex >= Main.maxChests || chestIndex >= Main.chest.Length)
+        if (player.IsNull)
             return false;
 
-        Chest chest = Main.chest[chestIndex];
+        GameArray<Chest> chests = Main.chest;
+        if (chests.IsNull || chestIndex < 0 || chestIndex >= Main.maxChests || chestIndex >= chests.Length)
+            return false;
+
+        Chest chest = chests[chestIndex];
         if (chest.IsNull || chest.item.IsNull)
             return false;
 
-        if (chest.x < 0 || chest.y < 0 || chest.x >= Main.maxTilesX || chest.y >= Main.maxTilesY)
+        int cx = chest.x;
+        int cy = chest.y;
+        if (cx < 0 || cy < 0 || cx >= Main.maxTilesX || cy >= Main.maxTilesY)
             return false;
 
-        if (Chest.IsLocked(chest.x, chest.y))
+        if (Chest.IsLocked(cx, cy))
             return false;
 
-        int usingPlayer = Chest.UsingChest(chestIndex);
-        if (usingPlayer >= 0 && usingPlayer != player.whoAmI)
-            return false;
+        if (Main.netMode != NetmodeID.SinglePlayer)
+        {
+            int usingPlayer = Chest.UsingChest(chestIndex);
+            if (usingPlayer >= 0 && usingPlayer != player.whoAmI)
+                return false;
+        }
 
         if (!allowIgnored && ChestNameParser.IsIgnored(chest.name))
             return false;
@@ -634,27 +669,64 @@ public static class ChestOrganizerService
 
     public static List<int> FindNearbyChests(Player player, int radiusTiles, bool allowIgnored = false)
     {
-        var found = new List<(int Index, float DistSq)>();
-        if (player.IsNull || Main.chest.IsNull)
+        if (player.IsNull)
             return new List<int>();
 
-        float maxDist = Math.Max(4, radiusTiles) * 16f;
+        GameArray<Chest> chests = Main.chest;
+        if (chests.IsNull)
+            return new List<int>();
+
+        var found = new List<(int Index, float DistSq)>();
+        int clampedRadius = Math.Max(4, radiusTiles);
+        float maxDist = clampedRadius * 16f;
         float maxDistSq = maxDist * maxDist;
         Vector2 playerCenter = player.Center;
-        int limit = Math.Min(Main.maxChests, Main.chest.Length);
+        int playerTileX = (int)(playerCenter.X / 16f);
+        int playerTileY = (int)(playerCenter.Y / 16f);
+        int box = clampedRadius + 2;
+        int limit = Math.Min(Main.maxChests, chests.Length);
+        int maxTilesX = Main.maxTilesX;
+        int maxTilesY = Main.maxTilesY;
+        bool isSinglePlayer = Main.netMode == NetmodeID.SinglePlayer;
+        int playerWhoAmI = player.whoAmI;
 
         for (int i = 0; i < limit; i++)
         {
-            if (!IsValidWorldChest(i, player, allowIgnored))
+            Chest chest = chests[i];
+            if (chest.IsNull)
                 continue;
 
-            Chest chest = Main.chest[i];
-            Vector2 chestCenter = new Vector2(chest.x * 16f + 16f, chest.y * 16f + 16f);
-            float dx = chestCenter.X - playerCenter.X;
-            float dy = chestCenter.Y - playerCenter.Y;
+            int cx = chest.x;
+            int cy = chest.y;
+            if (cx < 0 || cy < 0 || cx >= maxTilesX || cy >= maxTilesY)
+                continue;
+
+            if (Math.Abs(cx - playerTileX) > box || Math.Abs(cy - playerTileY) > box)
+                continue;
+
+            float dx = (cx * 16f + 16f) - playerCenter.X;
+            float dy = (cy * 16f + 16f) - playerCenter.Y;
             float distSq = dx * dx + dy * dy;
-            if (distSq <= maxDistSq)
-                found.Add((i, distSq));
+            if (distSq > maxDistSq)
+                continue;
+
+            if (chest.item.IsNull)
+                continue;
+
+            if (Chest.IsLocked(cx, cy))
+                continue;
+
+            if (!isSinglePlayer)
+            {
+                int usingPlayer = Chest.UsingChest(i);
+                if (usingPlayer >= 0 && usingPlayer != playerWhoAmI)
+                    continue;
+            }
+
+            if (!allowIgnored && ChestNameParser.IsIgnored(chest.name))
+                continue;
+
+            found.Add((i, distSq));
         }
 
         found.Sort((a, b) => a.DistSq.CompareTo(b.DistSq));
@@ -762,22 +834,33 @@ public static class ChestOrganizerService
             return false;
 
         Vector2 playerCenter = player.Center;
+
+        // 1. Piggy Bank currently open (player.chest == -2) is always accessible without scanning tiles/projectiles.
+        if (player.chest == -2)
+        {
+            visualTarget = playerCenter;
+            return true;
+        }
+
         int clampedRadius = Math.Max(4, radiusTiles);
         float maxDist = clampedRadius * 16f;
         float maxDistSq = maxDist * maxDist;
         float bestDistSq = float.MaxValue;
         bool found = false;
 
-        // 1. Check active portable Piggy Bank projectiles owned by this player (Money Trough / Chester).
-        if (!Main.projectile.IsNull)
+        // 2. Check active portable Piggy Bank projectiles owned by this player (Money Trough / Chester).
+        GameArray<Projectile> projs = Main.projectile;
+        if (!projs.IsNull)
         {
-            int limit = Math.Min(Main.maxProjectiles, Main.projectile.Length);
+            int limit = Math.Min(Main.maxProjectiles, projs.Length);
+            int playerWhoAmI = player.whoAmI;
             for (int i = 0; i < limit; i++)
             {
-                Projectile p = Main.projectile[i];
-                if (p.IsNull || !p.active || p.owner != player.whoAmI)
+                Projectile p = projs[i];
+                if (p.IsNull || !p.active || p.owner != playerWhoAmI)
                     continue;
-                if (p.type != ProjIdFlyingPiggyBank && p.type != ProjIdChesterPet)
+                int pType = p.type;
+                if (pType != ProjIdFlyingPiggyBank && pType != ProjIdChesterPet)
                     continue;
 
                 Vector2 pCenter = p.Center;
@@ -793,15 +876,18 @@ public static class ChestOrganizerService
             }
         }
 
-        // 2. Check placed Piggy Bank tiles (TileID.PiggyBank = 29) within radiusTiles.
-        if (Main.maxTilesX > 2 && Main.maxTilesY > 2)
+        // 3. Check placed Piggy Bank tiles (TileID.PiggyBank = 29) within radiusTiles.
+        int maxTilesX = Main.maxTilesX;
+        int maxTilesY = Main.maxTilesY;
+        if (maxTilesX > 2 && maxTilesY > 2)
         {
-            int px = Math.Clamp((int)(playerCenter.X / 16f), 1, Main.maxTilesX - 2);
-            int py = Math.Clamp((int)(playerCenter.Y / 16f), 1, Main.maxTilesY - 2);
+            int px = Math.Clamp((int)(playerCenter.X / 16f), 1, maxTilesX - 2);
+            int py = Math.Clamp((int)(playerCenter.Y / 16f), 1, maxTilesY - 2);
             int minX = Math.Max(1, px - clampedRadius);
-            int maxX = Math.Min(Main.maxTilesX - 2, px + clampedRadius);
+            int maxX = Math.Min(maxTilesX - 2, px + clampedRadius);
             int minY = Math.Max(1, py - clampedRadius);
-            int maxY = Math.Min(Main.maxTilesY - 2, py + clampedRadius);
+            int maxY = Math.Min(maxTilesY - 2, py + clampedRadius);
+            Tilemap tiles = Main.tile;
 
             for (int x = minX; x <= maxX; x++)
             {
@@ -819,7 +905,7 @@ public static class ChestOrganizerService
                     if (distSq > maxDistSq || distSq >= bestDistSq)
                         continue;
 
-                    Tile tile = Main.tile[x, y];
+                    Tile tile = tiles[x, y];
                     if (tile.HasTile && tile.TileType == TileIdPiggyBank)
                     {
                         bestDistSq = distSq;
@@ -828,14 +914,6 @@ public static class ChestOrganizerService
                     }
                 }
             }
-        }
-
-        // 3. Piggy Bank currently open (player.chest == -2) is always accessible.
-        if (player.chest == -2)
-        {
-            if (!found)
-                visualTarget = playerCenter;
-            return true;
         }
 
         return found;
@@ -859,9 +937,6 @@ public static class ChestOrganizerService
         {
             return false;
         }
-
-        if (!TryFindAccessiblePiggyBank(player, config.NearbyChestRadius, out Vector2 visualTarget))
-            return false;
 
         GameArray<Item> inv = player.inventory;
         GameArray<Item> bankItems = player.bank.item;
@@ -900,12 +975,15 @@ public static class ChestOrganizerService
                 }
             }
 
-            // Collect non-favorited coins from backpack (10..49) and dedicated coin slots (50..53).
+            // Collect non-favorited coins FIRST before scanning projectiles/tiles for a Piggy Bank.
             // Never touches hotbar (0..9) or ammo slots (54..57, preserving Coin Gun ammo).
             ScanPlayerRange(BackpackStart, BackpackEnd);
             ScanPlayerRange(CoinStart, CoinEnd);
 
             if (vanillaPlayerCoins.Count == 0 && moddedCoinSlots.Count == 0)
+                return false;
+
+            if (!TryFindAccessiblePiggyBank(player, config.NearbyChestRadius, out Vector2 visualTarget))
                 return false;
 
             bool syncNet = Main.netMode != NetmodeID.SinglePlayer;
@@ -1175,6 +1253,30 @@ public static class ChestOrganizerService
         if (Main.chest.IsNull)
             return coinsMovedToPiggyBank > 0;
 
+        // Scan backpack FIRST so AutoDepositNearby/Depositar with an empty or all-favorited backpack
+        // skips scanning all nearby chests and building snapshots entirely.
+        GameArray<Item> inv = player.inventory;
+        int end = Math.Min(BackpackEnd + 1, inv.Length);
+        var depositableSlots = new List<(int Slot, ItemFacts Facts)>();
+        var backpackFacts = new List<ItemFacts>();
+
+        for (int slot = BackpackStart; slot < end; slot++)
+        {
+            Item playerItem = inv[slot];
+            if (playerItem.IsNull || playerItem.IsAir || playerItem.favorited)
+                continue;
+
+            ItemFacts facts = ExtractFacts(playerItem);
+            if (facts.IsEmpty || facts.IsCoin)
+                continue;
+
+            depositableSlots.Add((slot, facts));
+            backpackFacts.Add(facts);
+        }
+
+        if (depositableSlots.Count == 0)
+            return coinsMovedToPiggyBank > 0;
+
         List<int> candidateChests;
         if (IsMultiplayerClient)
         {
@@ -1197,28 +1299,6 @@ public static class ChestOrganizerService
             snapshots.Add(snap);
             snapshotMap[snap.ChestIndex] = snap;
         }
-
-        GameArray<Item> inv = player.inventory;
-        int end = Math.Min(BackpackEnd + 1, inv.Length);
-        var depositableSlots = new List<(int Slot, ItemFacts Facts)>();
-        var backpackFacts = new List<ItemFacts>();
-
-        for (int slot = BackpackStart; slot < end; slot++)
-        {
-            Item playerItem = inv[slot];
-            if (playerItem.IsNull || playerItem.IsAir || playerItem.favorited)
-                continue;
-
-            ItemFacts facts = ExtractFacts(playerItem);
-            if (facts.IsEmpty || facts.IsCoin)
-                continue;
-
-            depositableSlots.Add((slot, facts));
-            backpackFacts.Add(facts);
-        }
-
-        if (depositableSlots.Count == 0)
-            return coinsMovedToPiggyBank > 0;
 
         Dictionary<ItemCategory, int>? categorySeeds = config.SmartDepositFillEmptyChests
             ? SortEngine.PlanSmartCategorySeeds(
@@ -2165,6 +2245,79 @@ public static class ChestOrganizerService
         return SortEngine.SearchChests(query, playerTileX, playerTileY, inputs, IsPortugueseCulture());
     }
 
+    static List<int> GetExtendedCraftingCandidateChests(
+        GameArray<Chest> chests,
+        Player player,
+        float centerX,
+        float centerY,
+        int radius)
+    {
+        int px = (int)(centerX / 16f);
+        int py = (int)(centerY / 16f);
+        long nowMs = Environment.TickCount64;
+
+        if (hasExtCraftChestCacheMs &&
+            cachedExtCraftRadius == radius &&
+            cachedExtCraftMutationGen == mutationGeneration &&
+            Math.Abs(px - cachedExtCraftTileX) <= 2 &&
+            Math.Abs(py - cachedExtCraftTileY) <= 2 &&
+            unchecked(nowMs - lastExtCraftChestCacheMs) < ExtendedCraftChestCacheMs)
+        {
+            return cachedExtCraftChestIndices;
+        }
+
+        cachedExtCraftChestIndices.Clear();
+        int limit = Math.Min(Main.maxChests, chests.Length);
+        int maxTilesX = Main.maxTilesX;
+        int maxTilesY = Main.maxTilesY;
+        bool isSinglePlayer = Main.netMode == NetmodeID.SinglePlayer;
+        int playerWhoAmI = player.whoAmI;
+        // Include a 6-tile margin so ±2 tile movement before cache expiry never misses a chest entering radius.
+        int box = radius + 6;
+
+        for (int i = 0; i < limit; i++)
+        {
+            Chest chest = chests[i];
+            if (chest.IsNull)
+                continue;
+
+            int cx = chest.x;
+            int cy = chest.y;
+            if (cx < 0 || cy < 0 || cx >= maxTilesX || cy >= maxTilesY)
+                continue;
+
+            // Cheap integer bounding-box check FIRST before expensive IsLocked / UsingChest / GameString calls.
+            if (Math.Abs(cx - px) > box || Math.Abs(cy - py) > box)
+                continue;
+
+            if (chest.item.IsNull)
+                continue;
+
+            if (Chest.IsLocked(cx, cy))
+                continue;
+
+            if (!isSinglePlayer)
+            {
+                int usingPlayer = Chest.UsingChest(i);
+                if (usingPlayer >= 0 && usingPlayer != playerWhoAmI)
+                    continue;
+            }
+
+            if (ChestNameParser.IsIgnored(chest.name))
+                continue;
+
+            cachedExtCraftChestIndices.Add(i);
+        }
+
+        cachedExtCraftTileX = px;
+        cachedExtCraftTileY = py;
+        cachedExtCraftRadius = radius;
+        cachedExtCraftMutationGen = mutationGeneration;
+        hasExtCraftChestCacheMs = true;
+        lastExtCraftChestCacheMs = nowMs;
+        return cachedExtCraftChestIndices;
+    }
+
     public static IEnumerable<Item> CollectExtendedCraftingMaterials(
         Player player,
         AutoChestConfig config,
@@ -2173,7 +2326,11 @@ public static class ChestOrganizerService
         itemConsumedCallback = null;
         ReleaseExtendedCraftPins();
 
-        if (IsMultiplayerClient || Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active || Main.chest.IsNull)
+        if (!Main.playerInventory || IsMultiplayerClient || Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active)
+            return Array.Empty<Item>();
+
+        GameArray<Chest> chests = Main.chest;
+        if (chests.IsNull)
             return Array.Empty<Item>();
 
         if (!config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
@@ -2184,29 +2341,39 @@ public static class ChestOrganizerService
         float centerX = player.Center.X;
         float centerY = player.Center.Y;
         int radius = Math.Clamp(config.CraftingChestRadius, 40, 150);
-        int limit = Math.Min(Main.maxChests, Main.chest.Length);
+        int openChest = player.chest;
+        int limit = Math.Min(Main.maxChests, chests.Length);
+        List<int> candidates = GetExtendedCraftingCandidateChests(chests, player, centerX, centerY, radius);
+
+        if (candidates.Count == 0)
+            return Array.Empty<Item>();
 
         var materials = new List<Item>();
         var slotMap = new List<(int ChestIndex, int Slot, int ExpectedType, int ExpectedPrefix, int ExpectedStack)>();
         int chestsAdded = 0;
 
-        for (int i = 0; i < limit && chestsAdded < MaxExtendedCraftingChests && materials.Count < MaxExtendedCraftingSlots; i++)
+        for (int c = 0; c < candidates.Count && chestsAdded < MaxExtendedCraftingChests && materials.Count < MaxExtendedCraftingSlots; c++)
         {
-            if (i == player.chest)
+            int i = candidates[c];
+            if (i == openChest || i < 0 || i >= limit)
                 continue;
 
-            if (!IsValidWorldChest(i, player, allowIgnored: false))
+            Chest chest = chests[i];
+            if (chest.IsNull)
                 continue;
 
-            Chest chest = Main.chest[i];
             if (!CraftingRangeHelper.IsInExtendedCraftingBand(posX, posY, centerX, centerY, chest.x, chest.y, radius))
+                continue;
+
+            GameArray<ChestItem> chestItems = chest.item;
+            if (chestItems.IsNull)
                 continue;
 
             int size = EffectiveChestSize(chest);
             bool anyFromChest = false;
             for (int s = 0; s < size && materials.Count < MaxExtendedCraftingSlots; s++)
             {
-                ChestItem raw = chest.item[s];
+                ChestItem raw = chestItems[s];
                 if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
                     continue;
 
@@ -2279,7 +2446,11 @@ public static class ChestOrganizerService
 
     public static int ComputeExtendedCraftingChestSignature(Player player, AutoChestConfig config)
     {
-        if (IsMultiplayerClient || Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active || Main.chest.IsNull)
+        if (!Main.playerInventory || IsMultiplayerClient || Main.gameMenu || Main.dedServ || player.IsNull || player.dead || !player.active)
+            return 0;
+
+        GameArray<Chest> chests = Main.chest;
+        if (chests.IsNull)
             return 0;
 
         if (!config.ExtendCraftingChestRange || config.CraftingChestRadius <= 37)
@@ -2290,7 +2461,9 @@ public static class ChestOrganizerService
         float centerX = player.Center.X;
         float centerY = player.Center.Y;
         int radius = Math.Clamp(config.CraftingChestRadius, 40, 150);
-        int limit = Math.Min(Main.maxChests, Main.chest.Length);
+        int openChest = player.chest;
+        int limit = Math.Min(Main.maxChests, chests.Length);
+        List<int> candidates = GetExtendedCraftingCandidateChests(chests, player, centerX, centerY, radius);
 
         unchecked
         {
@@ -2299,24 +2472,34 @@ public static class ChestOrganizerService
             int chestsSeen = 0;
             int slotsSeen = 0;
 
-            for (int i = 0; i < limit && chestsSeen < MaxExtendedCraftingChests && slotsSeen < MaxExtendedCraftingSlots; i++)
+            for (int c = 0; c < candidates.Count && chestsSeen < MaxExtendedCraftingChests && slotsSeen < MaxExtendedCraftingSlots; c++)
             {
-                if (i == player.chest || !IsValidWorldChest(i, player, allowIgnored: false))
+                int i = candidates[c];
+                if (i == openChest || i < 0 || i >= limit)
                     continue;
 
-                Chest chest = Main.chest[i];
-                if (!CraftingRangeHelper.IsInExtendedCraftingBand(posX, posY, centerX, centerY, chest.x, chest.y, radius))
+                Chest chest = chests[i];
+                if (chest.IsNull)
+                    continue;
+
+                int cx = chest.x;
+                int cy = chest.y;
+                if (!CraftingRangeHelper.IsInExtendedCraftingBand(posX, posY, centerX, centerY, cx, cy, radius))
+                    continue;
+
+                GameArray<ChestItem> chestItems = chest.item;
+                if (chestItems.IsNull)
                     continue;
 
                 int size = EffectiveChestSize(chest);
                 bool anyInChest = false;
                 hash = hash * 31 + i;
-                hash = hash * 31 + chest.x;
-                hash = hash * 31 + chest.y;
+                hash = hash * 31 + cx;
+                hash = hash * 31 + cy;
 
                 for (int s = 0; s < size && slotsSeen < MaxExtendedCraftingSlots; s++)
                 {
-                    ChestItem raw = chest.item[s];
+                    ChestItem raw = chestItems[s];
                     if (raw.IsAir || raw.type <= 0 || raw.stack <= 0)
                         continue;
 
