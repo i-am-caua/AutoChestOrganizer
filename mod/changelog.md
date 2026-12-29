@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.6 — 2026-12-29
+
+- **Correção de compilação (`CS0246`):** substituído o tipo explícito `Tilemap` por `var` ao armazenar `Main.tile` em `AutoChestSystem.ScanNearbyStations` e `ChestOrganizerService.TryFindAccessiblePiggyBank`, mantendo a compatibilidade com o tipo real de `Main.tile` no Bunny Loader.
+
 ## 2.0.5 — 2026-12-28
 
 - **Otimização massiva de FPS perto da base / sala de baús (Terraria Mobile / IL2CPP):**

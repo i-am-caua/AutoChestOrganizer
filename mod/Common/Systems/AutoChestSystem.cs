@@ -769,7 +769,7 @@ public class AutoChestSystem : ModSystem
         int minY = Math.Max(1, py - radius);
         int maxY = Math.Min(Main.maxTilesY - 2, py + radius);
 
-        Tilemap tiles = Main.tile;
+        var tiles = Main.tile;
         bool needLiquid = true;
 
         for (int x = minX; x <= maxX; x++)

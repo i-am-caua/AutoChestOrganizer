@@ -887,7 +887,7 @@ public static class ChestOrganizerService
             int maxX = Math.Min(maxTilesX - 2, px + clampedRadius);
             int minY = Math.Max(1, py - clampedRadius);
             int maxY = Math.Min(maxTilesY - 2, py + clampedRadius);
-            Tilemap tiles = Main.tile;
+            var tiles = Main.tile;
 
             for (int x = minX; x <= maxX; x++)
             {
